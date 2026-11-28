@@ -82,6 +82,7 @@ class RosterSnapshot:
     payload: object
     source: object
     next_ids: object
+    registration_entries: tuple = ()
 
     def next_unit_id(self, type_id):
         return self.next_ids[type_id]

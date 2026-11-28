@@ -14,7 +14,11 @@ def rank_candidates(unit_ids, reference_features, candidate_features):
         raise ValueError("Reference rows must have unique, non-empty instance IDs")
     if references.shape[1] != candidates.shape[1]:
         raise ValueError("Reference and candidate feature dimensions differ")
-    similarities = np.clip(references @ candidates.T, -1, 1)
+    return rank_similarities(unit_ids, np.clip(references @ candidates.T, -1, 1))
+
+
+def rank_similarities(unit_ids, similarities):
+    """Rank one cosine score per original candidate, breaking ties by input order."""
     rankings, choices = [], {}
     for unit_id, row in zip(unit_ids, similarities):
         order = np.argsort(-row, kind="stable").tolist()

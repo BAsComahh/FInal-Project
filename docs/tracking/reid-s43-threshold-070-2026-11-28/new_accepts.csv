@@ -1,0 +1,18 @@
+﻿comparison,group,sample,unit,seconds,arm,new,accepted_id,score,gap
+old_offline -> new_offline,during,E3_during,A8.4,3616,CLS,correct,14,0.7745584845542908,0.13299649953842163
+old_offline -> new_offline,primary,E3_primary,A8.4,3618,CLS,correct,11,0.8049255609512329,0.1748652458190918
+old_offline -> new_offline,later,E3_later,A8.4,3628,CLS-axis,correct,57,0.8364677429199219,0.14043843746185303
+old_offline -> new_offline,primary,E4_primary,A8.5,3715,CLS,wrong,20,0.7580453157424927,0.07568854093551636
+old_offline -> new_offline,removed_primary,E4_primary,A8.5,3715,CLS,wrong,20,0.7580453157424927,0.09953427314758301
+old_offline -> new_offline,during,E5_during,A10.2,3665,CLS,correct,65,0.7394404411315918,0.13709723949432373
+old_offline -> new_offline,during,E7_during,B9.1,3029,CLS-axis,wrong,5,0.7768093347549438,0.08798789978027344
+old_offline -> new_offline,primary,E7_primary,B9.1,3033,CLS,correct,42,0.8094479441642761,0.10467416048049927
+old_offline -> new_offline,removed_primary,E7_primary,B9.1,3033,CLS,wrong,5,0.7047737836837769,0.10095953941345215
+old_offline -> new_offline,old_removed,old_180060_A8.2,A8.2,3001.0,CLS,wrong,32,0.8732004761695862,0.2124764323234558
+old_offline -> new_offline,old_removed,old_180060_A8.2,A8.2,3001.0,CLS-axis,wrong,32,0.8522612452507019,0.14904052019119263
+old_offline -> new_offline,old_removed,old_180060_A8.2,A8.2,3001.0,agreement,wrong,32,,
+live_numbers_only -> lower_live_similarity_only,during,E3_during,A8.4,3616,CLS,correct,14,0.7745584845542908,0.13299649953842163
+live_numbers_only -> lower_live_similarity_only,primary,E3_primary,A8.4,3618,CLS,correct,11,0.8049255609512329,0.1748652458190918
+live_numbers_only -> lower_live_similarity_only,during,E5_during,A10.2,3665,CLS,correct,65,0.7394404411315918,0.13709723949432373
+live_numbers_only -> lower_live_similarity_only,primary,E7_primary,B9.1,3033,CLS,correct,42,0.8094479441642761,0.10467416048049927
+live_numbers_only -> lower_live_similarity_only,removed_primary,E7_primary,B9.1,3033,CLS,wrong,5,0.7047737836837769,0.10095953941345215

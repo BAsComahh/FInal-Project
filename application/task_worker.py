@@ -199,13 +199,14 @@ class TaskWorker:
                     occupied |= mask
             found = self.automatic.search(request["frame"], batch["reference_folder"], batch["targets"], occupied,
                                           prompt=batch["prompt"], detection_threshold=batch["detection_threshold"],
-                                          similarity=batch["similarity"], margin=batch["margin"], cancelled=batch["cancelled"])
+                                          similarity=batch["similarity"], margin=batch["margin"], cancelled=batch["cancelled"],
+                                          alignment_targets=batch["unit_ids"])
             rows, masks = found["rows"], found["masks"]
             request["automatic_rows"] = rows
             prediction, candidates = None, {}
             from components.tracking.recovery import RecoveryCandidate
-            # Resolve automatic claims before seeding any reviews for this frame.
-            for row in sorted(rows, key=lambda row: not row["automatic"]):
+            # Commit raw automatic matches before supplemental ones, then seed reviews.
+            for row in sorted(rows, key=lambda row: (not row["automatic"], row.get("aligned", False))):
                 if batch["cancelled"].is_set():
                     break
                 uid = row["unit_id"]

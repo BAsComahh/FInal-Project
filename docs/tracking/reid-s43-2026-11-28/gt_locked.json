@@ -1,0 +1,104 @@
+{
+  "0": {
+    "A1": {
+      "id": 23,
+      "oracle_iou": 0.9488325881768505,
+      "second_iou": 0.002884907379289402,
+      "basis": "registration"
+    }
+  },
+  "1800": {
+    "A1": {
+      "id": 30,
+      "oracle_iou": 1.0,
+      "second_iou": 0.0,
+      "basis": "previous user-localized target region, visual correspondence"
+    }
+  },
+  "12600": {
+    "A1": {
+      "id": 42,
+      "oracle_iou": 1.0,
+      "second_iou": 0.0,
+      "basis": "previous user-localized target region, visual correspondence"
+    }
+  },
+  "17940": {
+    "A1": {
+      "id": 36,
+      "oracle_iou": 1.0,
+      "second_iou": 0.0,
+      "basis": "previous user-localized target region, visual correspondence"
+    }
+  },
+  "180000": {
+    "A8.1": {
+      "id": 39,
+      "oracle_iou": 0.9554347826086956,
+      "second_iou": 0.0,
+      "basis": "registered mask"
+    },
+    "A8.2": {
+      "id": 38,
+      "oracle_iou": 0.9390912020625202,
+      "second_iou": 0.0,
+      "basis": "registered mask"
+    },
+    "A8.3": {
+      "id": 21,
+      "oracle_iou": 0.9585419274092616,
+      "second_iou": 0.0,
+      "basis": "registered mask"
+    },
+    "A8.4": {
+      "id": 32,
+      "oracle_iou": 0.9429007116231786,
+      "second_iou": 0.30247181266261924,
+      "basis": "registered mask"
+    },
+    "A8.5": {
+      "id": 18,
+      "oracle_iou": 0.9511075949367088,
+      "second_iou": 0.00011284134506883322,
+      "basis": "registered mask"
+    }
+  },
+  "180060": {
+    "A8.1": {
+      "id": 39,
+      "oracle_iou": 0.9560490759434694,
+      "second_iou": 0.0,
+      "basis": "one-second fixed-position overlap; review paired images"
+    },
+    "A8.2": {
+      "id": 38,
+      "oracle_iou": 0.939423231835025,
+      "second_iou": 0.0,
+      "basis": "one-second fixed-position overlap; review paired images"
+    },
+    "A8.3": {
+      "id": 32,
+      "oracle_iou": 0.9589598997493735,
+      "second_iou": 0.0,
+      "basis": "one-second fixed-position overlap; review paired images"
+    },
+    "A8.4": {
+      "id": 34,
+      "oracle_iou": 0.9324414715719064,
+      "second_iou": 0.2997955450338965,
+      "basis": "one-second fixed-position overlap; review paired images"
+    },
+    "A8.5": {
+      "id": 19,
+      "oracle_iou": 0.9499920873555943,
+      "second_iou": 5.642067253441661e-05,
+      "basis": "one-second fixed-position overlap; review paired images"
+    }
+  },
+  "900": {
+    "A1": {
+      "id": 27,
+      "basis": "visible part of green registered tray next to hand, verified in unranked A1_evidence.jpg"
+    }
+  }
+}

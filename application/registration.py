@@ -174,6 +174,8 @@ class Registration:
         count = sum(row.get("list_id") == list_id for row in roster.types.values())
         self._session.note = f"Imported list {list_id}: {count} types."
         if path.suffix.lower() == ".pdf":
+            unit_count = payload["summary"]["units"]
+            self._session.note = f"Imported list {list_id}: {unit_count} selections across {count} types."
             sized = sum("dimension" in row for row in payload["unit_types"])
             self._session.note += f" Tray sizes filled: {sized}/{count}; check unit-specific base sizes."
             if sized < count:
@@ -205,7 +207,7 @@ class Registration:
         return CommandReceipt("accepted", value=True)
 
     @command
-    def bind(self, object_id, type_id):
+    def bind(self, object_id, type_id, *, source_entry_id=None):
         if not self.can_edit_points():
             return CommandReceipt("rejected", self._session.note)
         request = self._session.worker.request
@@ -218,7 +220,7 @@ class Registration:
         if object_id not in self.known_ids():
             raise ValueError("Click a target before binding its unit")
         previous = self._data.units.bindings.get(object_id)
-        unit_id = self._data.units.bind(object_id, type_id)
+        unit_id = self._data.units.bind(object_id, type_id, source_entry_id=source_entry_id)
         changed = object_id in self.unconfirmed
         self.unconfirmed.discard(object_id)
         if unit_id != previous or changed or object_id not in (self._data.current.prediction or {}).get("trays", {}):

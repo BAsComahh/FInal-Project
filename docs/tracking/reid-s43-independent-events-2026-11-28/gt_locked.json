@@ -1,0 +1,120 @@
+{
+  "E1_offboard": {
+    "accepted": [],
+    "fragment_only": [],
+    "distractors": [],
+    "basis": "Board-empty query after A10.1 visibly crossed the lower working-frame boundary. Later re-entry not assigned an ID."
+  },
+  "E2_during": {
+    "accepted": [
+      26
+    ],
+    "fragment_only": [],
+    "distractors": [
+      38
+    ],
+    "basis": "Blurred narrow B6.1 in continuous transit, clipped by right edge. #38 visually similar B7.1, different registration type."
+  },
+  "E2_primary": {
+    "accepted": [
+      7
+    ],
+    "fragment_only": [],
+    "distractors": [
+      38
+    ],
+    "basis": "Released at right below B9.1. #38 B7.1 is similar shape but different catalog type."
+  },
+  "E3_during": {
+    "accepted": [
+      14
+    ],
+    "fragment_only": [],
+    "distractors": [
+      19
+    ],
+    "basis": "A8.4 being moved upwards, lower edge occluded. Other A8.5 still at registered site."
+  },
+  "E3_primary": {
+    "accepted": [
+      11
+    ],
+    "fragment_only": [],
+    "distractors": [
+      21
+    ],
+    "basis": "A8.4 first clear beside long central tray. A8.5 at registered site."
+  },
+  "E3_later": {
+    "accepted": [
+      57
+    ],
+    "fragment_only": [],
+    "distractors": [
+      21
+    ],
+    "basis": "Same A8.4 adjusted again and visibly angled. Do not count as a second event."
+  },
+  "E4_during": {
+    "accepted": [
+      9
+    ],
+    "fragment_only": [],
+    "distractors": [
+      5
+    ],
+    "basis": "Visible upper part of A8.5 matches moving tray; #18 mostly ruler and speckles. A8.4 remains left."
+  },
+  "E4_primary": {
+    "accepted": [
+      19
+    ],
+    "fragment_only": [],
+    "distractors": [
+      9
+    ],
+    "basis": "A8.5 at new location below narrow tray. A8.4 confirmed at E3 destination."
+  },
+  "E5_during": {
+    "accepted": [
+      65
+    ],
+    "fragment_only": [],
+    "distractors": [
+      62,
+      67
+    ],
+    "basis": "A10.2 clipped by hand and ruler but distinctive main green base and tail are connected. A10.1 duplicate overlapping masks."
+  },
+  "E5_primary": {
+    "accepted": [
+      27
+    ],
+    "fragment_only": [],
+    "distractors": [
+      63
+    ],
+    "basis": "A10.2 same site, after ruler clears; A10.1 at right."
+  },
+  "E7_during": {
+    "accepted": [],
+    "fragment_only": [
+      10,
+      33
+    ],
+    "distractors": [
+      5
+    ],
+    "basis": "B9.1 is mostly behind forearm; both nearly identical masks show narrow side strips. Report fragment-only separately under both definitions. No usable tray extent."
+  },
+  "E7_primary": {
+    "accepted": [
+      42
+    ],
+    "fragment_only": [],
+    "distractors": [
+      5
+    ],
+    "basis": "B9.1 stationary and visible after forearm clears. Independently registered B9.2 still upper left."
+  }
+}

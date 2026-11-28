@@ -8,6 +8,7 @@ Rectangle {
     required property Item dragLayer
     signal importRequested(string side)
     readonly property Theme theme: Theme {}
+    readonly property var entryProgress: typeof ui !== "undefined" ? ui.catalogProgress || ({}) : ({})
     readonly property var unassignedList: state.unassigned || []
     readonly property var unconfirmedList: state.unconfirmed || []
     readonly property bool allReady: state.total > 0 && state.assigned === state.total && unconfirmedList.length === 0
@@ -137,6 +138,8 @@ Rectangle {
                                 delegate: Rectangle {
                                     id: card
                                     required property var modelData
+                                    readonly property var progress: panel.entryProgress[modelData.entryId] || null
+                                    objectName: "registrationCard_" + (modelData.entryId || modelData.id)
                                     width: parent.width
                                     height: Math.max(48, cardTextCol.implicitHeight + 12)
                                     radius: panel.theme.radiusSm
@@ -152,6 +155,19 @@ Rectangle {
                                         color: sideColumn.sideColor
                                     }
 
+                                    Text {
+                                        id: pointsText
+                                        objectName: "registrationCardPoints"
+                                        anchors.top: parent.top
+                                        anchors.right: parent.right
+                                        anchors.margins: 7
+                                        text: card.modelData.pointsLabel || ""
+                                        visible: text.length > 0
+                                        color: panel.theme.inkSecondary
+                                        font.family: panel.theme.fontMono
+                                        font.pixelSize: panel.theme.textXs
+                                    }
+
                                     Column {
                                         id: cardTextCol
                                         anchors.verticalCenter: parent.verticalCenter
@@ -162,7 +178,7 @@ Rectangle {
                                         spacing: 2
 
                                         Text {
-                                            width: parent.width
+                                            width: parent.width - (pointsText.visible ? pointsText.implicitWidth + 5 : 0)
                                             text: card.modelData.title
                                             color: panel.theme.ink
                                             font.pixelSize: panel.theme.textXs
@@ -182,6 +198,17 @@ Rectangle {
                                             maximumLineCount: 2
                                             elide: Text.ElideRight
                                         }
+                                        Text {
+                                            objectName: "registrationCardProgress"
+                                            width: parent.width
+                                            visible: card.progress !== null
+                                            text: card.progress ? (card.progress.unconfirmed ? "Re-confirm " : "") +
+                                                                  card.progress.ids.join(", ") : ""
+                                            color: card.progress && card.progress.unconfirmed ? panel.theme.warning : panel.theme.success
+                                            font.family: panel.theme.fontMono
+                                            font.pixelSize: panel.theme.textXs
+                                            elide: Text.ElideRight
+                                        }
                                     }
 
                                     MouseArea {
@@ -195,6 +222,7 @@ Rectangle {
                                         cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                                         drag.target: ghost
                                         drag.threshold: 8
+                                        drag.smoothed: false
                                         onPressed: {
                                             grabX = mouseX
                                             grabY = mouseY
@@ -207,7 +235,7 @@ Rectangle {
                                             ui.clearHover()
                                         }
                                         onCanceled: ui.clearHover()
-                                        onClicked: ui.assign(card.modelData.id)
+                                        onClicked: ui.assign(card.modelData.id, card.modelData.entryId || "")
                                     }
 
                                     Rectangle {
@@ -223,10 +251,23 @@ Rectangle {
                                         border.color: "#ffffff"
                                         border.width: 1
                                         property string typeId: card.modelData.id
+                                        property string entryId: card.modelData.entryId || ""
                                         Drag.active: pointer.drag.active
                                         Drag.keys: ["unit-type"]
                                         Drag.hotSpot.x: pointer.grabX
                                         Drag.hotSpot.y: pointer.grabY
+
+                                        Text {
+                                            id: ghostPoints
+                                            anchors.top: parent.top
+                                            anchors.right: parent.right
+                                            anchors.margins: 7
+                                            text: pointsText.text
+                                            visible: text.length > 0
+                                            color: "#ffffff"
+                                            font.family: panel.theme.fontMono
+                                            font.pixelSize: panel.theme.textXs
+                                        }
 
                                         Column {
                                             anchors.verticalCenter: parent.verticalCenter
@@ -236,7 +277,7 @@ Rectangle {
                                             spacing: 2
 
                                             Text {
-                                                width: parent.width
+                                                width: parent.width - (ghostPoints.visible ? ghostPoints.implicitWidth + 5 : 0)
                                                 text: card.modelData.title
                                                 color: "#ffffff"
                                                 font.pixelSize: panel.theme.textXs

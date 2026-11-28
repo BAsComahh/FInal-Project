@@ -125,7 +125,8 @@ class MatchApplication:
         types, payload = self._snapshot_catalog
         units = RosterSnapshot(types=types, payload=payload, source=roster.source,
                                units=freeze(roster.units), bindings=freeze(roster.bindings), counters=freeze(roster.counters),
-                               next_ids=freeze({key: roster.next_unit_id(key) for key in roster.types}))
+                               next_ids=freeze({key: roster.next_unit_id(key) for key in roster.types}),
+                               registration_entries=roster.registration_entries)
         tracking = freeze({uid: TrackingSnapshot(**{f.name: freeze(getattr(state, f.name))
                                                   for f in fields(TrackingSnapshot)}) for uid, state in data.tracking.items()})
         self._snapshot = MatchSnapshot(

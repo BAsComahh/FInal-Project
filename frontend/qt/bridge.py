@@ -19,6 +19,7 @@ class MatchBridge(QObject):
     changed = Signal()
     uncertaintyChanged = Signal()
     catalogChanged = Signal()
+    catalogProgressChanged = Signal()
     badgesChanged = Signal()
     consoleChanged = Signal()
 
@@ -54,6 +55,7 @@ class MatchBridge(QObject):
         self._catalog_a = []
         self._catalog_b = []
         self._catalog_key = None
+        self._catalog_progress = {}
         self._badges = []
         self._uncertainty = dict(rowsA=[], rowsB=[], count=0, showFacing=False)
         self._shown = self._video_key = self._published_key = None
@@ -90,6 +92,10 @@ class MatchBridge(QObject):
     @Property("QVariantList", notify=catalogChanged)
     def catalogB(self):
         return self._catalog_b
+
+    @Property("QVariantMap", notify=catalogProgressChanged)
+    def catalogProgress(self):
+        return self._catalog_progress
 
     @Property("QVariantList", constant=True)
     def moveOrders(self):
@@ -186,19 +192,20 @@ class MatchBridge(QObject):
 
         if state.units.types is not self._catalog_types:
             self._catalog_types = state.units.types
-            catalog_key = tuple(
-                (type_id, row.get("list_id", "A"),
-                 row.get("unit_name") or row.get("name") or row.get("classification") or type_id,
-                 row.get("classification") or row.get("formation") or "")
-                for type_id, row in self._catalog_types.items()
-            )
-            if catalog_key != self._catalog_key:
-                rows = [dict(id=type_id, side=side, title=title, subtitle=subtitle if subtitle != title else "")
-                        for type_id, side, title, subtitle in catalog_key]
+            rows = []
+            for type_id, entry_id in state.units.registration_entries:
+                row = self._catalog_types[type_id]
+                title = row.get("unit_name") or row.get("name") or row.get("classification") or type_id
+                subtitle = row.get("classification") or row.get("formation") or ""
+                points = row.get("attributes", {}).get("points") if entry_id else None
+                rows.append(dict(id=type_id, entryId=entry_id, side=row.get("list_id", "A"),
+                                 title=title, subtitle=subtitle if subtitle != title else "",
+                                 pointsLabel=f"{points} pts" if type(points) is int else ""))
+            if rows != self._catalog_key:
                 self._catalog_a = [row for row in rows if row["side"] == "A"]
                 self._catalog_b = [row for row in rows if row["side"] == "B"]
                 self._catalog = self._catalog_a + self._catalog_b
-                self._catalog_key = catalog_key
+                self._catalog_key = rows
                 self.catalogChanged.emit()
 
         console = self.live.data(state)
@@ -210,6 +217,17 @@ class MatchBridge(QObject):
         object_ids = set(prediction["object_ids"]) if prediction is not None else set()
         masks_list = list(zip(prediction["object_ids"], prediction["masks"])) if prediction is not None else []
         unconfirmed_ids = set(getattr(state, "registration_unconfirmed", ()))
+        if state.stage == "register":
+            progress = {}
+            for object_id, unit_id in state.units.bindings.items():
+                entry_id = state.units.units[unit_id].get("source_entry_id")
+                if entry_id:
+                    row = progress.setdefault(entry_id, {"ids": [], "unconfirmed": False})
+                    row["ids"].append(unit_id)
+                    row["unconfirmed"] |= object_id in unconfirmed_ids
+            if progress != self._catalog_progress:
+                self._catalog_progress = progress
+                self.catalogProgressChanged.emit()
         selected_unit = state.units.bindings.get(self.selected)
         progress = state.load_progress
         model_label = (progress[0] if progress else "Model ready" if state.startup_ready else "Preparing model")
@@ -545,11 +563,12 @@ class MatchBridge(QObject):
             self._refresh()
 
     @Slot(str)
-    def assign(self, type_id, object_id=None):
+    @Slot(str, str)
+    def assign(self, type_id, source_entry_id="", *, object_id=None):
         if not self._closed and self.flow.mode != "terrain":
             self._clear_terrain_ui()
             object_id = self.selected if object_id is None else object_id
-            receipt = self.match.registration.bind(object_id, type_id)
+            receipt = self.match.registration.bind(object_id, type_id, source_entry_id=source_entry_id or None)
             self._hover_object_id = None
             if receipt.status != "rejected":
                 self._manual_vertices.clear()
@@ -580,7 +599,8 @@ class MatchBridge(QObject):
             self._publish()
 
     @Slot(str, float, float, int)
-    def dropType(self, type_id, x, y, image_revision):
+    @Slot(str, float, float, int, str)
+    def dropType(self, type_id, x, y, image_revision, source_entry_id=""):
         self._hover_object_id = None
         if image_revision != self._image_revision or not self._view["editable"] or self.flow.mode == "terrain":
             return
@@ -590,7 +610,7 @@ class MatchBridge(QObject):
             self._local_revision += 1
             self._publish()
             return
-        self.assign(type_id, object_id)
+        self.assign(type_id, source_entry_id, object_id=object_id)
 
     @Slot()
     def unbind(self):

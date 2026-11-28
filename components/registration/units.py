@@ -32,6 +32,38 @@ def _list_metadata(payload, source):
                          if key not in ("unit_types", "units", "lists")}}
 
 
+def _registration_entries(types, payload):
+    """Flatten the saved PDF source positions while keeping the catalogue grouped."""
+    entries = []
+    for side in ("A", "B"):
+        metadata = payload.get("lists", {}).get(side, {}).get("metadata", payload)
+        sources = metadata.get("sources", ()) if isinstance(metadata, dict) else ()
+        pdf_rows, type_rows = [], []
+        for type_id, row in types.items():
+            if row.get("list_id", "A") != side:
+                continue
+            positions = set()
+            originals = row.get("source_entries", ())
+            if isinstance(originals, list):
+                for original in originals:
+                    if not isinstance(original, dict):
+                        continue
+                    position = tuple(original.get(key) for key in ("source_index", "page", "line"))
+                    if (all(type(n) is int for n in position)
+                            and position[0] >= 0 and position[1] > 0 and position[2] > 0):
+                        positions.add(position)
+            if not positions:
+                type_rows.append((type_id, ""))
+            for source, page, line in positions:
+                origin = sources[source] if isinstance(sources, list) and source < len(sources) else None
+                fingerprint = origin.get("sha256", "") if isinstance(origin, dict) else ""
+                entry_id = f"{type_id}:{fingerprint}:{source}:{page}:{line}"
+                pdf_rows.append(((source, page, line), type_id, entry_id))
+        entries.extend((type_id, entry_id) for _, type_id, entry_id in sorted(pdf_rows))
+        entries.extend(type_rows)
+    return tuple(entries)
+
+
 class UnitRoster:
     def __init__(self, payload, *, source=None):
         if not isinstance(payload, dict):
@@ -59,6 +91,7 @@ class UnitRoster:
         # that still happen to contain a predeclared units list.
         self.payload.pop("units", None)
         self.source = source
+        self.registration_entries = _registration_entries(self.types, self.payload)
         self.units = {}
         self.bindings = {}
         self.counters = {}
@@ -119,16 +152,21 @@ class UnitRoster:
     def next_unit_id(self, type_id):
         return self._next(type_id)[1]
 
-    def bind(self, object_id, type_id):
+    def bind(self, object_id, type_id, *, source_entry_id=None):
         object_id = int(object_id)
-        number, unit_id = self._next(type_id)
+        if source_entry_id is not None and (type_id, source_entry_id) not in self.registration_entries:
+            raise ValueError("This entry no longer matches the selected army list. Choose its card again.")
         current = self.bindings.get(object_id)
         if current is not None and self.units[current]["type_id"] == type_id:
-            return current
-        self.unbind(object_id)
-        self.counters[type_id] = number
-        self.units[unit_id] = {"unit_id": unit_id, "type_id": type_id, "attributes": {}}
-        self.bindings[object_id] = unit_id
+            unit_id = current
+        else:
+            number, unit_id = self._next(type_id)
+            self.unbind(object_id)
+            self.counters[type_id] = number
+            self.units[unit_id] = {"unit_id": unit_id, "type_id": type_id, "attributes": {}}
+            self.bindings[object_id] = unit_id
+        if source_entry_id is not None:
+            self.units[unit_id]["source_entry_id"] = source_entry_id
         return unit_id
 
     def unbind(self, object_id):
@@ -152,6 +190,9 @@ class UnitRoster:
             unit = previous.units[unit_id]
             if unit["type_id"] in allowed:
                 self.units[unit_id] = deepcopy(unit)
+                entry = unit.get("source_entry_id")
+                if entry and (unit["type_id"], entry) not in self.registration_entries:
+                    self.units[unit_id].pop("source_entry_id")
                 self.bindings[object_id] = unit_id
 
     def with_dimensions(self, dimensions):

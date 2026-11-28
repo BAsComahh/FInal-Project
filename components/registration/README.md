@@ -61,7 +61,7 @@ roster = UnitRoster(catalog)
 
 每个 type 含 `unit_name`、`formation`、`classification`、完整属性、`listed_count` 及 `source_entries`。后者保留来源索引、页码、行号、原始标题／属性／配置行。`sources` 保存 PDF 的路径、标题、SHA-256 和已核对的单位数、积分、Unit Strength；`summary` 为合并后的合计。
 
-- 相同来源、相同属性及配置的条目合并；编制、装备、法术选项或属性不同则分别编号。同名的 Horde 和 Regiment 不合并。
+- 相同来源、相同属性及配置的记录共用一个 type。编制、装备、法术选项或属性不同则分别编号。Qt 注册使用 `source_entries` 按原顺序展开，每张卡绑定其 type 与可选 `source_entry_id`。旧类型 JSON 和注册存档可缺省该字段。点数使用资料行总分。
 - `listed_count` 只是原军表数量，不预先产生实例，也不限制注册数量；单位标题的 `[2]` 不作为数量。
 - 属性键包含 `speed_in`、`melee`、`shooting`、`defence`、`unit_strength`、`attacks`、`nerve`、`height`、`points`、`unit_kind`、`side`、`special_rules`、`traits`、`options` 和 `weapons`。命中／防御的 `4+` 等保留字符串，缺失横杠转 `null`。
 - `options` 保存带积分明细的原始名称；末尾 `(n)` 保存为 `value`。按 PDF 附录明确对应的名称填写 `kind`（`spell` 或 `artefact`）。`weapons` 读取明确写出的武器英寸射程。

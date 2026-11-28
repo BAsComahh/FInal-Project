@@ -774,7 +774,8 @@ ApplicationWindow {
                                 onPositionChanged: drag => ui.hoverType(drag.x / surface.scaleX, drag.y / surface.scaleY, surface.imageRevision())
                                 onExited: ui.clearHover()
                                 onDropped: drop => {
-                                    ui.dropType(drop.source.typeId, drop.x / surface.scaleX, drop.y / surface.scaleY, surface.imageRevision())
+                                    ui.dropType(drop.source.typeId, drop.x / surface.scaleX, drop.y / surface.scaleY,
+                                                surface.imageRevision(), drop.source.entryId)
                                     drop.acceptProposedAction()
                                 }
                             }

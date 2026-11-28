@@ -14,7 +14,7 @@ TRAY_FAILED_RETRY_SECONDS = 5.0
 
 # User-selected experimental retrieval thresholds, not calibrated probabilities.
 AUTO_RECOVERY_ENABLED = True  # EdgeTAM only; other trackers keep their failure display.
-AUTO_RECOVERY_SIMILARITY = 0.85
+AUTO_RECOVERY_SIMILARITY = 0.70
 AUTO_RECOVERY_MARGIN = 0.10
 AUTO_RECOVERY_PROMPT = "miniature"
 AUTO_RECOVERY_DETECTION_THRESHOLD = 0.30
