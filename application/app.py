@@ -7,9 +7,7 @@ from components.game_data import GameData
 from components.registration import UnitRoster
 from .config import DEFAULT_OUTPUT_DIR, DEFAULT_UNITS
 from .session import MatchSession
-from .registration import Registration
-from .calibration import Calibration, configure_board
-from .recovery import Recovery
+from .calibration import configure_board
 from .replay import Replay
 from .geometry import GeometryQueries
 from .scene_editing import SceneEditing
@@ -25,12 +23,10 @@ class MatchApplication:
         data.units = UnitRoster.load(units if units is not None else DEFAULT_UNITS)
         if units is None or Path(units).resolve() == DEFAULT_UNITS:
             data.units = data.units.with_list("A", data.units.payload, source=str(DEFAULT_UNITS))
-        self._session = MatchSession(video, data, **options)
-        self.registration = self._session.registration = Registration(self._session)
-        self.registration.sample = self.sample
-        self.calibration = self._session.calibration = Calibration(self._session)
-        self.recovery = Recovery(self._session)
-        self.recovery.sample = self.sample
+        self._session = MatchSession(video, data, sample=self.sample, **options)
+        self.registration = self._session.registration
+        self.calibration = self._session.calibration
+        self.recovery = self._session.recovery
         self.replay = Replay(self._session)
         self.geometry = GeometryQueries(self._session)
         self.scene_editing = SceneEditing(self._session, self.geometry)
@@ -93,13 +89,10 @@ class MatchApplication:
         session.mark_changed()
         return CommandReceipt("pending" if session.pending_play else "accepted", request_id=session.generation)
 
-    def set_note(self, note):
-        self._session.note = note
-
     def snapshot(self):
         session, data = self._session, self._session.data
         worker = session.worker
-        stage = ("recalibrate" if self.calibration._context is not None else "playback" if session.playback_started
+        stage = ("recalibrate" if self.calibration.active else "playback" if session.playback_started
                  else "register" if data.board.homography is not None else "table")
         recovery = self.recovery
         reference_folder = data.reference_folder
@@ -138,20 +131,10 @@ class MatchApplication:
             model_loaded, worker.tracker_name, worker.tracker_initialized,
             worker.facing.error if worker.facing is not None else None, freeze(session.load_progress),
             session.inference_fps, session.history_warning, tray_status, session.note, freeze(self.registration.clicks),
-            freeze({"active": recovery.active, "busy": recovery.busy, "committing": recovery.committing,
-                    "candidate_generation": recovery.candidate_generation, "preview_revision": recovery.preview_revision,
-                    "preview": recovery._preview,
-                    "review_unit_id": recovery.review_unit_id, "labels": recovery.labels(), "note": recovery.note}),
+            recovery.snapshot(),
             registration_unconfirmed=freeze(sorted(self.registration.unconfirmed & data.units.bindings.keys())))
         self._snapshot_key = key
         return self._snapshot
-
-    def input_delay(self):
-        session = self._session
-        if session.playing:
-            next_time = session.play_start + (session.source.frame_index + 1 - session.play_start_frame) / session.source.fps
-            return max(1, min(15, int((next_time - perf_counter()) * 1000)))
-        return 15
 
     @property
     def debug_paused(self):
@@ -161,7 +144,7 @@ class MatchApplication:
     def pause_debug(self):
         session = self._session
         if (session.closed or self.debug_paused or not session.playback_started or session.pending_play
-                or self.replay.active or self.recovery.active or self.calibration._context is not None):
+                or self.replay.active or self.recovery.active or self.calibration.active):
             raise ValueError("Open Debug from Live after tracking has started.")
         self._debug_was_playing = session.playing
         session.pause_source()
@@ -206,4 +189,5 @@ class MatchApplication:
         self.replay.close()
         self.geometry.close()
         self.calibration.cancel_recalibration()
+        self.calibration.close()
         self._session.close()

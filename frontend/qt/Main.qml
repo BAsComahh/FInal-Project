@@ -956,7 +956,9 @@ ApplicationWindow {
                                 Column {
                                     spacing: 4
                                     Text { text: "Length · TL → TR (in)"; color: theme.inkSecondary; font.pixelSize: theme.textXs; font.weight: Font.DemiBold }
-                                    TextField {
+                                    ConsoleTextField {
+                                        fieldTheme: theme
+                                        unfocusedBorder: theme.borderStrong
                                         id: tableWidth
                                         objectName: "tableWidth"
                                         width: 150
@@ -964,26 +966,15 @@ ApplicationWindow {
                                         text: window.tableWidthDraft === null ? s.boardWidth : window.tableWidthDraft
                                         onTextEdited: window.tableWidthDraft = text
                                         selectByMouse: true
-                                        color: theme.ink
-                                        selectionColor: theme.accentSoft
-                                        selectedTextColor: theme.ink
-                                        font.family: theme.fontBody
-                                        font.pixelSize: theme.textSm
-                                        leftPadding: 10
-                                        rightPadding: 10
-                                        background: Rectangle {
-                                            radius: theme.radiusSm
-                                            color: theme.bgTrack
-                                            border.width: tableWidth.activeFocus ? 1.5 : 1
-                                            border.color: tableWidth.activeFocus ? theme.selection : theme.borderStrong
-                                        }
                                         onAccepted: ui.confirmTable(tableWidth.text, tableDepth.text)
                                     }
                                 }
                                 Column {
                                     spacing: 4
                                     Text { text: "Width · TL → BL (in)"; color: theme.inkSecondary; font.pixelSize: theme.textXs; font.weight: Font.DemiBold }
-                                    TextField {
+                                    ConsoleTextField {
+                                        fieldTheme: theme
+                                        unfocusedBorder: theme.borderStrong
                                         id: tableDepth
                                         objectName: "tableDepth"
                                         width: 150
@@ -991,19 +982,6 @@ ApplicationWindow {
                                         text: window.tableDepthDraft === null ? s.boardDepth : window.tableDepthDraft
                                         onTextEdited: window.tableDepthDraft = text
                                         selectByMouse: true
-                                        color: theme.ink
-                                        selectionColor: theme.accentSoft
-                                        selectedTextColor: theme.ink
-                                        font.family: theme.fontBody
-                                        font.pixelSize: theme.textSm
-                                        leftPadding: 10
-                                        rightPadding: 10
-                                        background: Rectangle {
-                                            radius: theme.radiusSm
-                                            color: theme.bgTrack
-                                            border.width: tableDepth.activeFocus ? 1.5 : 1
-                                            border.color: tableDepth.activeFocus ? theme.selection : theme.borderStrong
-                                        }
                                         onAccepted: ui.confirmTable(tableWidth.text, tableDepth.text)
                                     }
                                 }

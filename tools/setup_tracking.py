@@ -21,6 +21,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 DEPENDENCIES = ROOT / "outputs/tracking_dependencies"
 CUTIE_REVISION = "ec5cdd4cf16f75c73ad785a2f96fb97dbad4125a"
+CUTIE_SOURCE_SHA256 = "02cf1f40793fd8f2ee6b955c9c1053914277c0ff35a9a1939a0ab42b1b4d9077"
 EDGETAM_REPO = "yonigozlan/EdgeTAM-hf"
 EDGETAM_REVISION = "c266ce53b3fc00f0f495b583f6a116c4e57f53bb"
 EDGETAM_FILES = ["config.json", "model.safetensors", "preprocessor_config.json",
@@ -113,7 +114,7 @@ def install_dependencies(backends):
 def cutie_source(cache):
     url = f"https://github.com/hkchengrex/Cutie/archive/{CUTIE_REVISION}.zip"
     archive = cache / "cutie" / f"source-{CUTIE_REVISION}.zip"
-    record = download(url, archive)
+    record = download(url, archive, CUTIE_SOURCE_SHA256)
     destination = ROOT / "vendor/cutie"
     destination.mkdir(parents=True, exist_ok=True)
     prefix = f"Cutie-{CUTIE_REVISION}/"

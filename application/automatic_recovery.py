@@ -3,6 +3,7 @@ from copy import deepcopy
 import json
 from pathlib import Path
 from threading import Event, Lock
+from time import perf_counter
 
 from . import config
 
@@ -191,3 +192,39 @@ class AutomaticRecovery:
             self._phase(uid, None if reset else "manual", reason)
         if reset:
             self.records.clear()
+
+    def accept_worker_result(self, request, prediction, error):
+        session = self._session
+        valid = self.valid(request)
+        if request.get("automatic_consumed"):
+            session.trays.invalidate(request["automatic_consumed"])
+        rows = {row["object_id"]: row for row in request.get("automatic_rows", ())}
+        for obj in request.get("automatic_consumed", []):
+            row = rows.get(obj, {})
+            failure = error or row.get("update_error") or request.get("automatic_error")
+            if valid and error is None and prediction is not None and obj in request.get("automatic_applied", []):
+                try:
+                    session.data.accept_recovery(prediction, request["frame"], request["metadata"], obj,
+                                              source=session.source.metadata(), disappearance_seconds=session.disappearance_seconds,
+                                              method="automatic")
+                    session.worker.commit_facing(request, (obj,))
+                    session.trays.attempts.update(request.get("tray_attempts") or {})
+                    session.prediction_raw_frame = request.get("raw_frame")
+                    session._geometry_visible.update(session._visible_geometry_ids() & {obj})
+                    continue
+                except Exception as accept_error:
+                    failure = accept_error
+                    row["reason"] = str(accept_error) or type(accept_error).__name__
+            if request["metadata"].get("calibration_version") == session.data.board.calibration_version:
+                session.data.fail_recovery(obj, session.source.metadata(), method="automatic", error=failure)
+        self.accept(request, error or request.get("automatic_error"))
+        consumed = session.worker.tracker.source_frame
+        if consumed is not None:
+            session.last_submitted_frame = max(session.last_submitted_frame, consumed)
+        session.next_inference_time = perf_counter()
+        if valid:
+            unresolved = sum(session.data.tracking.get(uid) is not None and session.data.tracking[uid].status == "failed"
+                             for uid in request["automatic_request"]["unit_ids"])
+            session.note = (f"Recovery: {unresolved} unit(s) need human input." if unresolved else
+                         f"Recovery: {len(request.get('automatic_applied', []))} unit(s) recovered automatically.")
+        session.mark_changed()

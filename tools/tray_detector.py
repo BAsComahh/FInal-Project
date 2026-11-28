@@ -113,7 +113,8 @@ def main():
             result.update(requested_size_pct=args.size_pct,
                           size_percentage_basis={"reference": "full_input_image_short_side", "reference_px": reference})
         args.output_dir.mkdir(parents=True, exist_ok=True)
-        for name, canvas in diagnostic_images(image, mask, result).items():
+        images = diagnostic_images(image, mask, result)
+        for name, canvas in images.items():
             save_image(args.output_dir / f"{args.image.stem}_{name}.png", canvas)
         save_image(args.output_dir / f"{args.image.stem}_input_mask.png", (np.asarray(mask) != 0).astype(np.uint8) * 255)
         report = args.output_dir / f"{args.image.stem}_tray.json"
@@ -126,7 +127,7 @@ def main():
                   f"mask coverage: {best['mask_coverage']:.3f}, edge support: {best['edge_support']:.3f}, "
                   f"corner support: {best['corner_support']:.3f}, acceptance: {best.get('acceptance', 'none')}")
         if args.show:
-            sheet = diagnostic_images(image, mask, result)["stages"]
+            sheet = images["stages"]
             factor = min(1, 1280 / sheet.shape[1], 850 / sheet.shape[0])
             cv2.imshow("Tray detection stages", cv2.resize(sheet, None, fx=factor, fy=factor))
             cv2.waitKey(0)

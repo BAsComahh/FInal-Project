@@ -5,6 +5,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from components.image_io import load_image
+
 from .border_selection import select_longest_sides
 from .frame import check_closed_frame, complete_quadrilateral
 from .merge import merge_collinear_segments, merge_eligible_mask
@@ -22,7 +24,7 @@ STAGES = [("input", "0. Original"), ("preprocess", "1. Preprocessing"),
 
 
 def preprocess_image(image, args, switches):
-    gray = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    gray = load_image(image, mode="gray")
     blur_size = args.blur_size if switches["blur"] else 1
     if blur_size < 1 or blur_size % 2 == 0:
         raise ValueError("blur-size must be a positive odd number")

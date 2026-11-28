@@ -1,9 +1,14 @@
 """Official Transformers SAM3 video model, using its streaming memory session."""
 
+from copy import copy
+
 import cv2
 import numpy as np
 from PIL import Image
 from time import perf_counter
+
+from components.torch_runtime import bind_cuda_device, default_device
+from components.tracking.hf_session import configure_video_session, prune_video_session
 
 
 class VideoPredictor:
@@ -25,8 +30,7 @@ class VideoPredictor:
             from .loading import weight_loading_progress
 
             if self.device is None:
-                self.device = (f"cuda:{max(range(torch.cuda.device_count()), key=lambda i: torch.cuda.get_device_properties(i).total_memory)}"
-                               if torch.cuda.is_available() else "cpu")
+                self.device = default_device()
             self.load_progress = ("Loading processor", None, None)
             self.processor = Sam3TrackerVideoProcessor.from_pretrained(self.model_id, local_files_only=True)
 
@@ -39,11 +43,17 @@ class VideoPredictor:
             if info.get("missing_keys") or info.get("mismatched_keys"):
                 raise ValueError("The checkpoint is missing SAM3 video weights")
             self.load_progress = (f"Moving weights to {self.device}", None, None)
-            from components.tracking.edgetam import bind_cuda_device
             bind_cuda_device(self.device)
             self.model = model.to(device=self.device, dtype=torch.float32).eval()
         finally:
             self.load_progress = None
+
+    def clone_detached(self):
+        """Reuse loaded weights in a draft with no mutable live session."""
+        clone = copy(self)
+        clone.session = None
+        clone.reset()
+        return clone
 
     def reset(self):
         if self.session is not None:
@@ -68,7 +78,6 @@ class VideoPredictor:
 
     def _session(self):
         import torch
-        from components.tracking.edgetam import bind_cuda_device, configure_video_session
 
         self.load()
         bind_cuda_device(self.device)
@@ -111,7 +120,6 @@ class VideoPredictor:
 
     def _infer(self, frame):
         import torch
-        from components.tracking.edgetam import bind_cuda_device, prune_video_session
 
         bind_cuda_device(self.device)
         def sync():

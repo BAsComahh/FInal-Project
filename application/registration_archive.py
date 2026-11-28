@@ -8,6 +8,7 @@ import numpy as np
 
 from components.game_data import BoardData
 from components.homography import transform_points
+from components.homography.geometry import homography_matrix
 from components.image_io import load_image
 from components.registration.units import UnitRoster
 from components.registration.rule_state import RuleState
@@ -34,8 +35,8 @@ def _inside(root, relative):
 
 
 def _matrix(value):
-    matrix = np.asarray(value, dtype=float)
-    if matrix.shape != (3, 3) or not np.isfinite(matrix).all() or np.linalg.matrix_rank(matrix) != 3:
+    matrix = homography_matrix(value, message="Invalid archive calibration matrix")
+    if np.linalg.matrix_rank(matrix) != 3:
         raise ValueError("Invalid archive calibration matrix")
     return matrix
 

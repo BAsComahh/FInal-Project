@@ -17,9 +17,11 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if __package__ in (None, ""):
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from components.dinov2 import DinoV2Extractor, rank_candidates
-from components.dinov2.type_features import _references
+from components.dinov2 import DinoV2Extractor, load_references, rank_candidates
 from components.homography import transform_points as map_points
+from components.homography.geometry import homography_matrix
+from components.video_io import VideoSource
+from components.tracking import enable_tracking_dependencies
 from components.image_io import load_image, save_image
 from components.registration.references import extract_references
 from components.sam3 import Sam3Segmenter
@@ -73,8 +75,8 @@ def _mappings(metadata, raw_size):
         if metadata.get("coordinate_space") == "rectified_table_pixels":
             raise ValueError("Rectified registration has no homography")
         return np.eye(3), np.eye(3), None, tuple(raw_size)
-    matrix = np.asarray(homography["matrix"], dtype=np.float64)
-    inverse = np.asarray(homography["inverse_matrix"], dtype=np.float64)
+    matrix = homography_matrix(homography["matrix"])
+    inverse = homography_matrix(homography["inverse_matrix"])
     # Validate both mappings rather than silently pairing incompatible references.
     sample = np.array([[0, 0], [raw_size[0] / 2, raw_size[1] / 2], [*raw_size]])
     if not np.allclose(map_points(map_points(sample, matrix), inverse), sample, atol=1e-4):
@@ -125,7 +127,7 @@ def _comparison(path, ranking, references, candidates):
 def evaluate(reference_dir, *, times=None, missing_groups=None, prompt="miniature", device=None,
              threshold=.3, output_dir=None):
     """Write a fresh diagnostic run; all source registrations remain read-only."""
-    root, reference_images, samples, skipped = _references(reference_dir)
+    root, reference_images, samples, skipped = load_references(reference_dir)
     metadata = json.loads((root / "prompts.json").read_text(encoding="utf-8-sig"))
     available = {sample["unit_id"]: (sample, image) for sample, image in zip(samples, reference_images)}
     groups = missing_groups or [list(available)]
@@ -149,23 +151,17 @@ def evaluate(reference_dir, *, times=None, missing_groups=None, prompt="miniatur
             or output_base.is_relative_to(root) or root.is_relative_to(output_base)):
         raise ValueError("Use a separate output directory beneath project outputs/")
     inputs = {str(path.relative_to(root)): _hash(path) for path in sorted(root.rglob("*")) if path.is_file()}
-    cap = cv2.VideoCapture(str(video))
+    source = VideoSource(video)
     try:
-        if not cap.isOpened():
-            raise ValueError("Cannot open registration video")
-        fps, count = cap.get(cv2.CAP_PROP_FPS), int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        if not np.isfinite(fps) or fps <= 0 or count <= 0:
-            raise ValueError("Video has no valid frame count or FPS")
-        raw_size = (int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
+        fps, count = source.fps, source.frame_count
+        raw_size = source.image_size
         matrix, inverse, metric, working_size = _mappings(metadata, raw_size)
         frames = (sorted({int(round(t * fps)) for t in times}) if times is not None
                   else sorted(set(np.linspace(int(metadata["frame_index"]), count - 1, 11).round().astype(int).tolist())))
         if min(frames) < int(metadata["frame_index"]) or max(frames) >= count:
             raise ValueError("Samples must be at or after registration and within the video")
         # HF caches optional-package availability at import time, as in create_tracker.
-        dependencies = PROJECT_ROOT / "outputs/tracking_dependencies"
-        if dependencies.is_dir() and str(dependencies) not in sys.path:
-            sys.path.insert(0, str(dependencies))
+        enable_tracking_dependencies()
         import torch
         from importlib.metadata import version
 
@@ -177,7 +173,7 @@ def evaluate(reference_dir, *, times=None, missing_groups=None, prompt="miniatur
             torch.cuda.synchronize(device)
         dino_load_seconds = perf_counter() - started
         segmenter = Sam3Segmenter(device=device)
-        _, sam_load_seconds = _timed(device, segmenter._load_model)
+        _, sam_load_seconds = _timed(device, segmenter.load)
         physical_device = torch.cuda.get_device_name(device) if device.startswith("cuda") else "CPU (deliberate CPU run)"
         print(f"Device: {physical_device} ({device}); {len(frames)} frames; {len(groups)} missing groups", flush=True)
         if device.startswith("cuda"):
@@ -224,12 +220,8 @@ def evaluate(reference_dir, *, times=None, missing_groups=None, prompt="miniatur
         reviews, overview = [], []
         for frame_index in frames:
             frame_started = perf_counter()
-            cap.set(cv2.CAP_PROP_POS_FRAMES, frame_index)
-            ok, raw = cap.read()
-            if not ok:
-                raise ValueError(f"Cannot decode frame {frame_index}")
-            actual_index = int(round(cap.get(cv2.CAP_PROP_POS_FRAMES))) - 1
-            if actual_index != frame_index or raw.shape[1::-1] != raw_size:
+            raw = source.read_frame(frame_index)
+            if source.frame_index != frame_index or raw.shape[1::-1] != raw_size:
                 raise ValueError(f"Decoded frame/canvas differs at {frame_index}")
             image = cv2.warpPerspective(raw, matrix, working_size) if metadata.get("homography") else raw
             decode_seconds = perf_counter() - frame_started
@@ -325,7 +317,7 @@ def evaluate(reference_dir, *, times=None, missing_groups=None, prompt="miniatur
         print(f"Saved: {output}", flush=True)
         return output
     finally:
-        cap.release()
+        source.close()
 
 
 def main():

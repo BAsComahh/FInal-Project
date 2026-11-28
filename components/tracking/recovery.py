@@ -1,9 +1,44 @@
 """Disposable SAM seed and EdgeTAM candidate; no business IDs or history writes."""
-from copy import copy
 from threading import Event
 
 import cv2
 import numpy as np
+
+
+def masks_overlap(first, second):
+    return bool(np.any(first & second))
+
+
+def clip_recovery_mask(mask, observations, normal_ids, normal_labels, *, overlap_limit):
+    """Apply the existing manual confirmation policy against normal observations."""
+    cand_area = int(np.count_nonzero(mask))
+    occupied = np.zeros(mask.shape, bool)
+    conflicts = []
+    for obj, other in observations:
+        if obj not in normal_ids:
+            continue
+        occupied |= other
+        inter = int(np.count_nonzero(mask & other))
+        if inter == 0:
+            continue
+        other_area = int(np.count_nonzero(other))
+        ratio = max(inter / max(1, cand_area), inter / max(1, other_area))
+        if ratio >= overlap_limit:
+            conflicts.append((normal_labels.get(obj, f"Object {obj}"), ratio))
+    if conflicts:
+        conflicts.sort(key=lambda item: -item[1])
+        summary = ", ".join(f"{uid} ({ratio:.0%})" for uid, ratio in conflicts)
+        raise ValueError(
+            f"Candidate overlaps normally tracked unit {summary}. Adjust the mask or Correct that unit first."
+        )
+    total_overlap = int(np.count_nonzero(mask & occupied))
+    if total_overlap > 0:
+        if total_overlap / max(1, cand_area) >= 0.50:
+            raise ValueError("Candidate is mostly covered by normally tracked units. Adjust the mask or Correct them first.")
+        mask = mask & ~occupied
+        if not mask.any():
+            raise ValueError("Candidate has no unoccupied pixels left. Adjust the mask or Clear / Retry.")
+    return mask
 
 
 class RecoveryCandidate:
@@ -19,9 +54,7 @@ class RecoveryCandidate:
         self._check()
         if not mask.any():
             raise ValueError("Recovery seed mask is empty")
-        backend = copy(tracker)
-        backend.session = None
-        backend.reset()
+        backend = tracker.clone_detached()
         self.backend = backend
         try:
             self.prediction = backend.initialize(frame, [1], mask[None], source_frame=source_frame)
@@ -56,17 +89,13 @@ class RecoveryCandidate:
     def seed(self, predictor, tracker, frame, point, source_frame):
         self._check()
         predictor.load()
-        sam = copy(predictor)
-        sam.session = None
-        sam.reset()
+        sam = predictor.clone_detached()
         try:
             initial = sam.click(frame, point, object_id=1, positive=True, source_frame=source_frame)
             self._check()
             if not initial["masks"][0].any():
                 raise ValueError("SAM returned no candidate. Clear / Retry on the target.")
-            backend = copy(tracker)
-            backend.session = None
-            backend.reset()
+            backend = tracker.clone_detached()
             self.backend = backend
             self.prediction = backend.initialize(frame, [1], initial["masks"][:1], source_frame=source_frame)
             self.seed_frame, self.seed_point = source_frame, list(point)

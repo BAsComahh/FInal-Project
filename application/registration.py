@@ -3,16 +3,15 @@ from .contracts import CommandReceipt, command
 from copy import deepcopy
 from collections import deque
 from pathlib import Path
-import cv2
 import numpy as np
 from components.homography import transform_points
-from components.homography.geometry import order_corners
+from components.homography.geometry import rasterize_manual_quad
 from components.registration import UnitRoster, extract_references, save_registration, read_unit_list_pdf
 
 class Registration:
-    def __init__(self, session):
+    def __init__(self, session, sample):
         self._session = session
-        self.sample = None
+        self._sample = sample
         self._data = session.data
         self.clicks = []
         self.pending_clicks = deque()
@@ -52,7 +51,7 @@ class Registration:
         """Reuse a completed registration as a new, locked test session."""
         from .registration_archive import read_archive
 
-        session, data = self._session, self._data
+        session = self._session
         if session.closed or self.registration_locked or session.playback_started:
             raise ValueError("Reset the match before loading a registration")
         draft = read_archive(path, session.source.path)
@@ -71,28 +70,10 @@ class Registration:
         except Exception:
             draft["source"].close()
             raise
-        session.generation += 1
-        session.automatic_recovery.invalidate("Registration archive loaded", reset=True)
-        session.recovery.cancel(force=True)
-        session.trays.invalidate()
-        session.tray_versions.clear()
-        old_source, session.source = session.source, draft["source"]
-        old_source.close()
-        session.start = metadata["frame_index"] / session.source.fps
-        session.end_index = session.source.frame_count - 1
-        if session.playback_seconds is not None:
-            session.end_index = min(session.end_index, int((session.start + session.playback_seconds) * session.source.fps) - 1)
-        session.initial_frame = draft["raw"]
-        session.registration_start_frame = metadata["frame_index"]
-        session.prediction_raw_frame = draft["raw"]
-        session.presented_frame = None
-        session.needs_reset = True
-        session.needs_load = not session.worker.models_loaded
-        session.needs_prepare = False
-        session.startup_ready = session.model_failed = session.playing = session.pending_play = False
-        session.worker.tracker_initialized = False
-        session.last_submitted_frame = -1
-        session.next_inference_time = 0
+        session.install_registration(draft, folder)
+        return CommandReceipt("accepted", value=folder)
+
+    def restore_draft_prompts(self, clicks):
         self.pending_clicks.clear()
         self.pending_update = None
         self.updating_points = False
@@ -100,25 +81,8 @@ class Registration:
         self._sam_masks.clear()
         self._manual_masks.clear()
         self._manual_edits.clear()
-        self.clicks = deepcopy(metadata.get("clicks", []))
+        self.clicks = deepcopy(clicks)
         self.next_click_id = max((row["click_id"] for row in self.clicks), default=-1) + 1
-        data.board, data.units, data.rules = draft["board"], draft["roster"], draft["rules"]
-        data.current.frame, data.current.prediction = draft["frame"], None
-        data.tracking.clear()
-        data.history.clear()
-        data.global_history.clear()
-        data.calibrations.clear()
-        session.configure_trays()
-        session.pending_trays.clear()
-        data.reference_folder = folder
-        data.record_calibration(metadata)
-        data.start_history(folder, metadata)
-        data.accept_observation(draft["prediction"], draft["frame"], metadata,
-                                disappearance_seconds=session.disappearance_seconds)
-        data.record_history(kind="registration")
-        session.mark_changed()
-        session.note = f"Loaded {len(draft['prediction']['object_ids'])} saved masks. Preparing tracking; Start video when ready. New run: {folder}"
-        return CommandReceipt("accepted", value=folder)
 
     def can_edit_points(self):
         if self._session.closed:
@@ -253,7 +217,7 @@ class Registration:
             raise ValueError("Registration object ID must be a positive integer.")
         if object_id in self._manual_masks:
             raise ValueError("This object has a manual mask. Redraw it or undo the manual mask before using points.")
-        snapshot = self.sample(reference)
+        snapshot = self._sample(reference)
         x, y = transform_points(source_point, self._data.board.homography["matrix"])
         height, width = snapshot["frame"].shape[:2]
         if not (0 <= x < width and 0 <= y < height):
@@ -328,7 +292,7 @@ class Registration:
         session.mark_changed()
 
     @command
-    def manual_mask(self, object_id, corners, reference):
+    def manual_mask(self, object_id, source_corners, reference):
         if not self.can_edit_points():
             return CommandReceipt("rejected", self._session.note)
         if isinstance(object_id, bool) or not isinstance(object_id, int) or object_id < 1:
@@ -336,20 +300,15 @@ class Registration:
         request = self._session.worker.request
         if self.pending_clicks or self.updating_points or (request is not None and request["kind"] == "click"):
             raise ValueError("Wait for the queued point prompts before drawing a manual mask.")
-        snapshot = self.sample(reference)
-        height, width = snapshot["frame"].shape[:2]
-        quad = np.asarray(list(order_corners(corners).values()))
-        if np.any(quad < 0) or np.any(quad >= [width, height]):
-            raise ValueError("Draw the mask inside the registration image.")
-        pixels = np.floor(quad).astype(np.int32)
-        if not cv2.isContourConvex(pixels) or cv2.contourArea(pixels) <= 0:
-            raise ValueError("The manual mask is too small.")
-        mask = np.zeros((height, width), dtype=np.uint8)
-        cv2.fillConvexPoly(mask, pixels, 1)
+        snapshot = self._sample(reference)
+        quad, mask = rasterize_manual_quad(
+            source_corners, self._data.board.homography["matrix"], snapshot["frame"].shape,
+            bounds_error="Draw the mask inside the registration image.",
+        )
         previous = self._manual_masks.get(object_id)
         draft = {"object_id": object_id, "edit_id": self.next_click_id, "corners": quad.tolist(),
                  "corners_source": transform_points(quad, self._data.board.homography["inverse_matrix"]).tolist(),
-                 "mask": mask.astype(bool)}
+                 "mask": mask}
         self._manual_masks[object_id] = draft
         masks = self._composed_masks()
         if any(not masks[obj].any() for obj in self._manual_masks):
@@ -481,7 +440,6 @@ class Registration:
                                                           self._data.board.board_size_mm, self._data.current.prediction_metadata,
                                                           source_to_plane=self._data.board.source_to_plane)
         if overlay is None:
-            import numpy as np
             overlay = self._data.current.prediction_frame.copy()
             for obj, mask in zip(self._data.current.prediction["object_ids"], self._data.current.prediction["masks"]):
                 color = np.random.default_rng(obj).integers(60, 255, 3)

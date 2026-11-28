@@ -31,6 +31,29 @@ def order_corners(points):
     return {name: point.tolist() for name, point in zip(CORNER_NAMES, ordered)}
 
 
+def polygon_area(points):
+    """Unsigned shoelace area in the caller's planar units."""
+    xs, ys = np.asarray(points, dtype=float).T
+    return 0.5 * abs(float(np.dot(xs, np.roll(ys, -1)) - np.dot(ys, np.roll(xs, -1))))
+
+
+def rasterize_manual_quad(source_corners, source_to_image, frame_shape, *, bounds_error):
+    """Rasterize a source-pixel quad on the sampled rectified image."""
+    height, width = frame_shape[:2]
+    quad = np.asarray(list(order_corners(transform_points(source_corners, source_to_image)).values()))
+    # The display-to-source round trip can put an integer vertex just below its pixel.
+    nearest = np.rint(quad)
+    quad = np.where(np.abs(quad - nearest) < 1e-8, nearest, quad)
+    if np.any(quad < 0) or np.any(quad >= [width, height]):
+        raise ValueError(bounds_error)
+    pixels = np.floor(quad).astype(np.int32)
+    if not cv2.isContourConvex(pixels) or cv2.contourArea(pixels) <= 0:
+        raise ValueError("The manual mask is too small.")
+    mask = np.zeros((height, width), dtype=np.uint8)
+    cv2.fillConvexPoly(mask, pixels, 1)
+    return quad, mask.astype(bool)
+
+
 def _corners_array(corners):
     if isinstance(corners, dict):
         if not all(name in corners for name in CORNER_NAMES):
@@ -99,12 +122,17 @@ def compute_homography(corners, output_size=None, *, board_size=None):
     }
 
 
+def homography_matrix(value, *, message="matrix must be a finite 3x3 homography"):
+    matrix = np.asarray(value, dtype=np.float64)
+    if matrix.shape != (3, 3) or not np.all(np.isfinite(matrix)):
+        raise ValueError(message)
+    return matrix
+
+
 def transform_points(points, matrix):
     """Map an (N, 2) point array, or one [x, y] point, without clipping."""
     points = np.asarray(points, dtype=np.float64)
-    matrix = np.asarray(matrix, dtype=np.float64)
-    if matrix.shape != (3, 3) or not np.all(np.isfinite(matrix)):
-        raise ValueError("matrix must be a finite 3x3 homography")
+    matrix = homography_matrix(matrix)
     if points.size == 0:
         return np.empty((0, 2), dtype=np.float64)
     single = points.shape == (2,)

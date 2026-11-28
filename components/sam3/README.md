@@ -54,9 +54,10 @@ components/sam3/
   segmenter.py       模型复用、图片读取、文字提示推理
   visualization.py   彩色分割预览
   point_segmenter.py 点提示分割、复用当前图像特征
+frontend/image/
   point_viewer.py    多目标选择、窗口预览和批量导出
   registration_viewer.py   自动检测候选的人工增删审核
-  polygon.py         手动多边形区域转 mask，不调用 SAM
+components/registration/polygon.py   手动多边形区域转 mask
 tools/sam3_segmenter.py   图片输入接口与文件输出
 tools/sam3_click_segmenter.py   点击目标分割工具
 ```
@@ -135,8 +136,8 @@ conda run --no-capture-output -n sam3-demo python -m tools.sam3_image_registrati
 conda run --no-capture-output -n sam3-demo python -m tools.sam3_registration inputs/Ja5-2RIOBXU_02-30-00_02-35-00.mp4 --seconds 30 --inference-fps 2
 ```
 
-左键／右键添加正负点，`N` 新增对象，数字键切换对象，空格首次完成注册并保存后播放，之后冻结显示／返回实时；后台视频与追踪继续。`R` 重置，`S` 确认完成并保存。视频原速前进，单个后台线程按设定上限运行模型。`--tracker cutie|edgetam` 可将最终首帧 mask 交给候选后端，见 [tracking](../tracking/README.md)。
+在 Qt Registration 中左键／右键添加正负点，也可用 Rectangle 或 Four corners 手绘。首次开始播放会保存并锁定注册，后续流程保持源播放与追踪。`R` 重置，`S` 确认完成并保存。视频原速前进，单个后台线程按设定上限运行模型。`--tracker cutie|edgetam` 可将最终首帧 mask 交给候选后端，见 [tracking](../tracking/README.md)。
 
-标注期间只在内存中保留草稿，完成注册时一次性保存匹配的完整帧、叠加图、各对象的全图二值 mask、裁剪图、透明背景切图及 `instances.json`。素材接口为 `components.registration.extract_references(frame, prediction, source=...)`，工作流也提供 `RegistrationController.extract_references()`。详情和数据格式见 [registration](../registration/README.md)，模型会话见 [video/README.md](video/README.md)。
+标注期间只在内存中保留草稿，完成注册时一次性保存匹配的完整帧、叠加图、各对象的全图二值 mask、裁剪图、透明背景切图及 `instances.json`。素材接口为 `components.registration.extract_references(frame, prediction, source=...)`，工作流也提供 `Registration.extract_references()`。详情和数据格式见 [registration](../registration/README.md)，模型会话见 [video/README.md](video/README.md)。
 
 可用 `--units inputs/units.example.json` 导入类型表，或在视频注册侧栏使用 `Import list A`／`Import list B`。目录只提供 type；点击或拖放 type 到 mask 后自动生成实例编号，每个 type 独立计数，`B` 可重复绑定当前 type。属性保留在导出元数据中；未指定类型的 mask 会阻止保存。模型在程序启动时立即后台加载，窗口显示加载状态。草稿中被撤回的编号可以复用；最终确认后锁定点和类型标注，重复保存不生成副本。完整操作与模块导航见 [前端指南](../../frontend/README.md)。

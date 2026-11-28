@@ -15,7 +15,7 @@ from frontend.shared.layers import QueryLayers
 
 # Tightly harmonized team palettes in BGR so adjacent units remain distinguishable
 # without drifting into the amber selection highlight or Recovery yellow-gold.
-_SIDE_A_BGR = (
+SIDE_A_BGR = (
     (224, 166, 76),
     (212, 146, 60),
     (232, 184, 96),
@@ -24,7 +24,7 @@ _SIDE_A_BGR = (
     (184, 152, 68),
 )
 
-_SIDE_B_BGR = (
+SIDE_B_BGR = (
     (112, 94, 226),
     (102, 76, 210),
     (130, 108, 236),
@@ -42,7 +42,7 @@ _UNBOUND_BGR = (
     (152, 194, 112),
 )
 
-_TERRAIN_KIND_BGR = {
+TERRAIN_KIND_BGR = {
     "blocking": (108, 104, 214),
     "difficult": (74, 178, 232),
     "obstacle": (196, 138, 92),
@@ -51,13 +51,13 @@ _TERRAIN_KIND_BGR = {
 }
 
 # Unified high-contrast selection highlight (Amber #ffc94d in BGR), distinct from side A blue / side B red
-_SELECTION_BGR = (77, 201, 255)
+SELECTION_BGR = (77, 201, 255)
 _TARGET_BGR = (153, 211, 54)
 _RECOVERY_BGR = (64, 208, 250)
 
 
 @lru_cache(maxsize=16)
-def _ui_font(size, bold=True):
+def ui_font(size, bold=True):
     fonts_dir = Path("C:/Windows/Fonts")
     candidates = ("seguisb.ttf", "segoeui.ttf", "msyhbd.ttc", "msyh.ttc") if bold else ("segoeui.ttf", "msyh.ttc")
     for name in candidates:
@@ -70,7 +70,7 @@ def _ui_font(size, bold=True):
     return ImageFont.load_default()
 
 
-def _bgr_hex(bgr):
+def bgr_hex(bgr):
     return f"#{int(bgr[2]):02x}{int(bgr[1]):02x}{int(bgr[0]):02x}"
 
 
@@ -108,7 +108,7 @@ def unit_badge_label(state, unit_id):
 
 
 def _object_color(object_id, side):
-    palette = _SIDE_A_BGR if side == "A" else _SIDE_B_BGR if side == "B" else _UNBOUND_BGR
+    palette = SIDE_A_BGR if side == "A" else SIDE_B_BGR if side == "B" else _UNBOUND_BGR
     return palette[(object_id - 1) % len(palette)]
 
 
@@ -116,7 +116,7 @@ def measure_pill_box(text, scale, has_dot=True):
     """Measure frame-space capsule bounds matching QML BoardBadges proportions."""
     text = str(text)
     font_px = max(14, round(15.5 * scale))
-    font = _ui_font(font_px, bold=True)
+    font = ui_font(font_px, bold=True)
     bbox = font.getbbox(text)
     text_w = max(14, bbox[2] - bbox[0])
     pad_x = max(8, round(9.0 * scale))
@@ -131,7 +131,7 @@ def draw_pill_tag(rgba, text, x, y, scale, *, border_bgr=(77, 201, 255), fill_bg
     """Draw a crisp anti-aliased rounded pill tag directly onto a BGRA canvas ROI."""
     text = str(text)
     font_px = max(14, round(15.5 * scale))
-    font = _ui_font(font_px, bold=True)
+    font = ui_font(font_px, bold=True)
     bbox = font.getbbox(text)
     tw = max(10, bbox[2] - bbox[0])
     th = max(12, bbox[3] - bbox[1])
@@ -293,15 +293,15 @@ def draw_corner_brackets(frame, x, y, right, bottom, color, thickness, span):
         cv2.line(frame, (cx, cy), (cx, cy + dy * span), color, thickness, cv2.LINE_AA)
 
 
-def _badge_dict(box, width, height, label, dot_bgr, border_bgr, *, kind="unit", object_id=-1, unit_id="", active=False, unconfirmed=False):
+def badge_dict(box, width, height, label, dot_bgr, border_bgr, *, kind="unit", object_id=-1, unit_id="", active=False, unconfirmed=False):
     return {
         "x": box[0] / width,
         "y": box[1] / height,
         "w": (box[2] - box[0]) / width,
         "h": (box[3] - box[1]) / height,
         "text": str(label),
-        "dot": _bgr_hex(dot_bgr) if dot_bgr is not None else "",
-        "border": _bgr_hex(border_bgr),
+        "dot": bgr_hex(dot_bgr) if dot_bgr is not None else "",
+        "border": bgr_hex(border_bgr),
         "kind": kind,
         "objectId": int(object_id),
         "unitId": str(unit_id),
@@ -310,7 +310,7 @@ def _badge_dict(box, width, height, label, dot_bgr, border_bgr, *, kind="unit", 
     }
 
 
-def _draw_dashed_poly(canvas, points, color, *, halo=(26, 20, 12), thickness=2, dash=9, gap=6):
+def draw_dashed_poly(canvas, points, color, *, halo=(26, 20, 12), thickness=2, dash=9, gap=6):
     pts = np.asarray(points, dtype=float)
     n = len(pts)
     for i in range(n):
@@ -358,11 +358,11 @@ def _bake_static_overlay(state, size, *, selected, masks, trays, labels=True, te
             if len(points) >= 3:
                 tid = str(item.get("terrain_id") or "")
                 is_sel_terrain = state.stage == "register" and bool(selected_terrain) and tid == selected_terrain
-                bgr = _TERRAIN_KIND_BGR.get(item.get("kind"), (162, 174, 184))
+                bgr = TERRAIN_KIND_BGR.get(item.get("kind"), (162, 174, 184))
                 if is_sel_terrain:
                     cv2.fillPoly(rgba, [points], (*bgr, 76))
                     cv2.polylines(rgba, [points], True, (14, 22, 28, 235), max(4, round(4.8 * scale)), cv2.LINE_AA)
-                    cv2.polylines(rgba, [points], True, (*_SELECTION_BGR, 255), max(2, round(2.6 * scale)), cv2.LINE_AA)
+                    cv2.polylines(rgba, [points], True, (*SELECTION_BGR, 255), max(2, round(2.6 * scale)), cv2.LINE_AA)
                 else:
                     cv2.fillPoly(rgba, [points], (*bgr, 40))
                     cv2.polylines(rgba, [points], True, (14, 22, 28, 195), max(3, round(3.4 * scale)), cv2.LINE_AA)
@@ -375,9 +375,9 @@ def _bake_static_overlay(state, size, *, selected, masks, trays, labels=True, te
                     by = int(max(4, min(height - bh - 4, round(center[1] - bh * 0.5))))
                     t_box = (bx, by, bx + bw, by + bh)
                     pre_placed.append(t_box)
-                    badges.append(_badge_dict(
+                    badges.append(badge_dict(
                         t_box, width, height, label, bgr,
-                        _SELECTION_BGR if is_sel_terrain else bgr,
+                        SELECTION_BGR if is_sel_terrain else bgr,
                         kind="terrain", unit_id=tid, active=is_sel_terrain,
                     ))
 
@@ -421,7 +421,7 @@ def _bake_static_overlay(state, size, *, selected, masks, trays, labels=True, te
                 contours, _ = cv2.findContours(sub, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE, offset=(x0, y0))
                 if is_reg_selected:
                     cv2.drawContours(rgba, contours, -1, (16, 24, 32, 235), max(4, round(4.8 * scale)), cv2.LINE_AA)
-                    cv2.drawContours(rgba, contours, -1, (*_SELECTION_BGR, 255), max(2, round(2.6 * scale)), cv2.LINE_AA)
+                    cv2.drawContours(rgba, contours, -1, (*SELECTION_BGR, 255), max(2, round(2.6 * scale)), cv2.LINE_AA)
                 else:
                     cv2.drawContours(rgba, contours, -1, (14, 22, 28, 170), max(2, round(2.8 * scale)), cv2.LINE_AA)
                     cv2.drawContours(rgba, contours, -1, (*color, 235), max(1, round(1.8 * scale)), cv2.LINE_AA)
@@ -445,7 +445,7 @@ def _bake_static_overlay(state, size, *, selected, masks, trays, labels=True, te
             last = tracking.last_accepted_position if tracking is not None else None
             if last and last["calibration_version"] == state.board.calibration_version:
                 corners = transform_points(last["corners_mm"], plane_to_image)
-                _draw_dashed_poly(rgba, corners, (*color, 185), halo=(12, 20, 26, 135),
+                draw_dashed_poly(rgba, corners, (*color, 185), halo=(12, 20, 26, 135),
                                   thickness=max(1, round(1.6 * scale)), dash=round(9 * scale), gap=round(8 * scale))
 
         if labels and x0 is not None:
@@ -453,8 +453,8 @@ def _bake_static_overlay(state, size, *, selected, masks, trays, labels=True, te
             area = max(1, (unit_box[2] - unit_box[0]) * (unit_box[3] - unit_box[1]))
             unit_id = bindings.get(object_id, "")
             label = unit_badge_label(state, unit_id) if unit_id else f"Mask {object_id}"
-            dot = _SIDE_A_BGR[0] if side == "A" else _SIDE_B_BGR[0] if side == "B" else None
-            items.append((area, unit_box, label, dot, _SELECTION_BGR if is_reg_selected else color, object_id, is_reg_selected))
+            dot = SIDE_A_BGR[0] if side == "A" else SIDE_B_BGR[0] if side == "B" else None
+            items.append((area, unit_box, label, dot, SELECTION_BGR if is_reg_selected else color, object_id, is_reg_selected))
 
     if labels:
         # Avoid covering registration prompt pins as well.
@@ -474,7 +474,7 @@ def _bake_static_overlay(state, size, *, selected, masks, trays, labels=True, te
                 cv2.line(rgba, p_lbl, p_unit, (*border_bgr, 245), max(1, round(1.6 * scale)), cv2.LINE_AA)
                 cv2.circle(rgba, p_unit, max(3, round(3.5 * scale)), (12, 20, 26, 240), -1, cv2.LINE_AA)
                 cv2.circle(rgba, p_unit, max(2, round(2.5 * scale)), (237, 243, 247, 255), -1, cv2.LINE_AA)
-            badges.append(_badge_dict(
+            badges.append(badge_dict(
                 box, width, height, label, dot, border_bgr,
                 kind="unit", object_id=object_id, unit_id=bindings.get(object_id, ""),
                 active=is_active, unconfirmed=object_id in unconfirmed_ids,
@@ -688,7 +688,7 @@ class BoardRenderer:
             pad = max(5, round(5.5 * scale))
             bx1, by1, bx2, by2 = x - pad, y - pad, right + pad, bottom + pad
             cv2.rectangle(rgba, (bx1, by1), (bx2, by2), (14, 22, 28, 235), max(4, round(5.0 * scale)), cv2.LINE_AA)
-            cv2.rectangle(rgba, (bx1, by1), (bx2, by2), (*_SELECTION_BGR, 255), max(2, round(2.0 * scale)), cv2.LINE_AA)
+            cv2.rectangle(rgba, (bx1, by1), (bx2, by2), (*SELECTION_BGR, 255), max(2, round(2.0 * scale)), cv2.LINE_AA)
             draw_corner_brackets(rgba, bx1, by1, bx2, by2, (255, 255, 255, 255), max(2, round(2.4 * scale)), round(14 * scale))
 
         if self._target is not None:
@@ -736,26 +736,26 @@ class BoardRenderer:
         if corners:
             polygon = np.rint(list(corners.values())).astype(np.int32)
             cv2.polylines(rgba, [polygon], True, (14, 22, 28, 235), max(5, round(5.2 * scale)), cv2.LINE_AA)
-            cv2.polylines(rgba, [polygon], True, (*_SELECTION_BGR, 255), max(2, round(2.6 * scale)), cv2.LINE_AA)
+            cv2.polylines(rgba, [polygon], True, (*SELECTION_BGR, 255), max(2, round(2.6 * scale)), cv2.LINE_AA)
             node_r = max(6, round(7.5 * scale))
             for name, point in corners.items():
                 px, py = (int(round(v)) for v in point)
                 cv2.circle(rgba, (px, py), node_r + 2, (14, 22, 28, 245), -1, cv2.LINE_AA)
                 cv2.circle(rgba, (px, py), node_r, (255, 255, 255, 255), -1, cv2.LINE_AA)
-                cv2.circle(rgba, (px, py), max(3, round(3.8 * scale)), (*_SELECTION_BGR, 255), -1, cv2.LINE_AA)
+                cv2.circle(rgba, (px, py), max(3, round(3.8 * scale)), (*SELECTION_BGR, 255), -1, cv2.LINE_AA)
                 bx = max(6, min(width - 44, px + node_r + 6))
                 by = max(6, min(height - 32, py - round(24 * scale)))
-                draw_pill_tag(rgba, name, bx, by, scale, border_bgr=_SELECTION_BGR)
+                draw_pill_tag(rgba, name, bx, by, scale, border_bgr=SELECTION_BGR)
         elif points:
             pts = np.rint(list(points)).astype(np.int32)
             if len(pts) >= 2:
                 cv2.polylines(rgba, [pts], False, (14, 22, 28, 230), max(4, round(4.4 * scale)), cv2.LINE_AA)
-                cv2.polylines(rgba, [pts], False, (*_SELECTION_BGR, 255), max(2, round(2.2 * scale)), cv2.LINE_AA)
+                cv2.polylines(rgba, [pts], False, (*SELECTION_BGR, 255), max(2, round(2.2 * scale)), cv2.LINE_AA)
             node_r = max(10, round(11.0 * scale))
-            font = _ui_font(max(13, round(14 * scale)), bold=True)
+            font = ui_font(max(13, round(14 * scale)), bold=True)
             for idx, (px, py) in enumerate(pts, start=1):
                 cv2.circle(rgba, (int(px), int(py)), node_r + 2, (14, 22, 28, 245), -1, cv2.LINE_AA)
-                cv2.circle(rgba, (int(px), int(py)), node_r, (*_SELECTION_BGR, 255), -1, cv2.LINE_AA)
+                cv2.circle(rgba, (int(px), int(py)), node_r, (*SELECTION_BGR, 255), -1, cv2.LINE_AA)
                 label = str(idx)
                 bbox = font.getbbox(label)
                 tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]

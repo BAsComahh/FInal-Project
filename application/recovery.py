@@ -1,19 +1,17 @@
 """Owner-thread recovery drafts; inference stays on the shared serial worker."""
 from copy import deepcopy
-
-import cv2
-import numpy as np
+from time import perf_counter
 
 from components.tracking.recovery import RecoveryCandidate
 from components.homography import transform_points
-from components.homography.geometry import order_corners
+from components.homography.geometry import rasterize_manual_quad
 from .contracts import command, CommandReceipt, freeze
 
 
 class Recovery:
-    def __init__(self, session):
+    def __init__(self, session, sample):
         self._session = session
-        self.sample = None
+        self._sample = sample
         self.candidate_generation = 0
         self.preview_revision = 0
         self.active = self.committing = False
@@ -21,11 +19,16 @@ class Recovery:
         self.manual_target = None
         self.review_unit_id = None
         self.note = "Use Points, Rectangle, or Four corners to mark the unit, then click or drag its ID to confirm."
-        session.recovery = self
 
-    @property
-    def preview(self):
-        return freeze(self._preview)
+    def snapshot(self):
+        return freeze({
+            "active": self.active, "busy": self.busy, "committing": self.committing,
+            "candidate_generation": self.candidate_generation, "preview_revision": self.preview_revision,
+            "preview": self._preview, "review_unit_id": self.review_unit_id, "labels": self.labels(), "note": self.note,
+        })
+
+    def owns_candidate(self, candidate):
+        return candidate is self._candidate
 
     def _set_preview(self, preview):
         if preview is not self._preview:
@@ -158,7 +161,7 @@ class Recovery:
 
     @command
     def point(self, source_point, positive, reference):
-        snapshot = self.sample(reference)
+        snapshot = self._sample(reference)
         point = transform_points(source_point, self._session.data.board.homography["matrix"])
         if self.busy:
             self.note = "Wait for the candidate update; playback continues."
@@ -184,27 +187,19 @@ class Recovery:
         return CommandReceipt("pending", request_id=self.candidate_generation)
 
     @command
-    def manual_mask(self, corners, reference):
+    def manual_mask(self, source_corners, reference):
         if not self.active:
             return CommandReceipt("rejected", self.note)
         if self.busy:
             self.note = "Wait for the candidate update; playback continues."
             return CommandReceipt("rejected", self.note)
-        snapshot = self.sample(reference)
+        snapshot = self._sample(reference)
         if snapshot is None:
             return CommandReceipt("rejected", self.note)
-        height, width = snapshot["frame"].shape[:2]
-        quad = np.asarray(list(order_corners(corners).values()))
-        if np.any(quad < 0) or np.any(quad >= [width, height]):
-            raise ValueError("Draw the mask inside the video frame.")
-        pixels = np.floor(quad).astype(np.int32)
-        if not cv2.isContourConvex(pixels) or cv2.contourArea(pixels) <= 0:
-            raise ValueError("The manual mask is too small.")
-        mask = np.zeros((height, width), dtype=np.uint8)
-        cv2.fillConvexPoly(mask, pixels, 1)
-        mask = mask.astype(bool)
-        if not mask.any():
-            raise ValueError("The manual mask is too small.")
+        _, mask = rasterize_manual_quad(
+            source_corners, self._session.data.board.homography["matrix"], snapshot["frame"].shape,
+            bounds_error="Draw the mask inside the video frame.",
+        )
         if self._candidate is not None:
             self._candidate.cancel()
         self.candidate_generation += 1
@@ -311,3 +306,39 @@ class Recovery:
                               if self.review_unit_id is not None else "Click or drag an existing ID from the right panel to confirm.")
                              if prediction["masks"][0].any() else "Candidate missing. Redraw, add points, or Clear / Retry.")
         self._session.mark_changed()
+
+    def accept_worker_result(self, request, prediction, error):
+        session = self._session
+        if request["metadata"].get("calibration_version") != session.data.board.calibration_version:
+            self.accept(request, None, ValueError("Calibration changed. Start a new recovery."))
+            return
+        candidate = request["recovery_candidate"]
+        cancelled = candidate is not self._candidate or candidate.cancelled.is_set()
+        consumed = request.get("recovery_consumed")
+        if cancelled:
+            if request["kind"] != "recovery_commit" or not consumed:
+                return
+            error = ValueError("Confirmed update was invalidated after the backend consumed it.")
+        if request["kind"] == "recovery_commit" and consumed:
+            session.trays.invalidate((request["recovery_object_id"],))
+            object_id = request["recovery_object_id"]
+            method = (request.get("prompt") or {}).get("method", "manual")
+            if error is None:
+                try:
+                    session.data.accept_recovery(prediction, request["frame"], request["metadata"], object_id,
+                                              source=session.source.metadata(), disappearance_seconds=session.disappearance_seconds, method=method)
+                    session.worker.commit_facing(request, (object_id,))
+                    session.trays.attempts.update(request.get("tray_attempts") or {})
+                    session.prediction_raw_frame = request.get("raw_frame")
+                    session._geometry_visible.update(session._visible_geometry_ids() & {object_id})
+                except Exception as failure:
+                    error = failure
+            if error is not None:
+                session.data.fail_recovery(object_id, session.source.metadata(), method=method, error=error)
+            consumed_frame = session.worker.tracker.source_frame
+            if consumed_frame is None:
+                consumed_frame = request["metadata"]["frame_index"]
+            session.last_submitted_frame = max(session.last_submitted_frame, consumed_frame)
+            session.next_inference_time = perf_counter() + session.inference_interval
+        self.accept(request, prediction, error)
+        session.mark_changed()

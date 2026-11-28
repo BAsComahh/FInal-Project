@@ -11,25 +11,6 @@ Item {
         undoTerrainDialog.open()
     }
 
-    component DarkField: TextField {
-        id: df
-        readonly property Theme t: dialogs.theme
-        color: t.ink
-        placeholderTextColor: t.inkMuted
-        selectionColor: t.accentSoft
-        selectedTextColor: t.ink
-        font.family: t.fontBody
-        font.pixelSize: t.textSm
-        leftPadding: 10
-        rightPadding: 10
-        background: Rectangle {
-            radius: df.t.radiusSm
-            color: df.t.bgTrack
-            border.width: df.activeFocus ? 1.5 : 1
-            border.color: df.activeFocus ? df.t.selection : (df.hovered ? df.t.borderStrong : df.t.border)
-        }
-    }
-
     Dialog {
         id: undoTerrainDialog
         anchors.centerIn: Overlay.overlay
@@ -132,7 +113,9 @@ Item {
                                 font.weight: Font.DemiBold
                             }
 
-                            DarkField {
+                            ConsoleTextField {
+                                fieldTheme: dialogs.theme
+                                highlightOnHover: true
                                 Layout.fillWidth: true
                                 visible: modelData.kind === "text" || modelData.kind === "number" || modelData.kind === "rules"
                                 text: fixedHeight ? "1" : String(modelData.value)

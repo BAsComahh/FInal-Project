@@ -35,6 +35,10 @@ class VideoSource:
             except (OSError, ValueError):
                 pass
 
+    @property
+    def image_size(self):
+        return (int(self.capture.get(cv2.CAP_PROP_FRAME_WIDTH)), int(self.capture.get(cv2.CAP_PROP_FRAME_HEIGHT)))
+
     def read_at(self, seconds):
         if isinstance(seconds, bool) or not isinstance(seconds, Real) or not math.isfinite(seconds) or not 0 <= seconds < self.duration:
             raise ValueError(f"Video time must be in [0, {self.duration:g}) seconds")

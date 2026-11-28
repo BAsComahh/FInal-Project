@@ -1,5 +1,4 @@
 """Qt registration and Live inputs; business facts stay in application."""
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import cv2
@@ -7,7 +6,6 @@ import numpy as np
 from PySide6.QtCore import QObject, Property, QTimer, QUrl, Signal, Slot
 
 from application.contracts import CommandReceipt
-from components.boundary_detection.table import detect_table
 from components.homography import transform_points
 from components.homography.geometry import order_corners
 from .board import BoardImages, BoardRenderer
@@ -45,6 +43,7 @@ class MatchBridge(QObject):
         self.corners, self.corner_points = None, []
         self.corner_method = "lsd"
         self.notice = ""
+        self._feedback = None
         self._view = {}
         self._console = {}
         root = Path(__file__).resolve().parents[2]
@@ -66,8 +65,6 @@ class MatchBridge(QObject):
         self._has_interactive = False
         self._local_revision = 0
         self._closed = False
-        self._detection = None
-        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="qt-table")
         self._snapshot = match.snapshot()
         self.flow = Workflows(self)
         self.timer = QTimer(self)
@@ -114,18 +111,14 @@ class MatchBridge(QObject):
         if self._closed:
             return
         self.match.tick()
-        if self._detection is not None and self._detection.done():
-            future, self._detection = self._detection, None
-            if self.table_mode == "detecting" and self.match.snapshot().stage == "table":
-                try:
-                    result = future.result()
-                except Exception as error:
-                    result = {"success": False, "reason": str(error)}
-                self.corners = result["corners"] if result["success"] else None
-                self.table_mode = "review" if self.corners else "manual"
-                self.notice = ("Check TL / TR / BR / BL before continuing." if self.corners else
-                               "Automatic table boundary detection failed. Click four table corners manually.")
-                self._local_revision += 1
+        result = self.match.calibration.take_detected_corners()
+        if result is not None and self.table_mode == "detecting" and self.match.snapshot().stage == "table":
+            found = result.value if result.status == "accepted" else {"success": False}
+            self.corners = found["corners"] if found["success"] else None
+            self.table_mode = "review" if self.corners else "manual"
+            self.notice = ("Check TL / TR / BR / BL before continuing." if self.corners else
+                           "Automatic table boundary detection failed. Click four table corners manually.")
+            self._local_revision += 1
         state = self.match.snapshot()
         if self.flow.kind(state) != "replay":
             overlay_done, overlay_rgba = self.renderer.poll_overlay(state.source_ref.generation)
@@ -159,7 +152,7 @@ class MatchBridge(QObject):
         in_replay = flow_kind == "replay"
         if in_replay:
             video_frame = self.flow.render_video(state, state.current.frame)
-            video_key = (flow_kind, self.flow.replay_image_key)
+            video_key = (flow_kind, self.flow.replay_view.image_key)
         else:
             video_key = (flow_kind, state.source_ref)
         if video_key != self._video_key:
@@ -181,7 +174,7 @@ class MatchBridge(QObject):
 
         active_badges = (
             [] if not self.show_labels
-            else self.flow.replay_badges if flow_kind == "replay"
+            else self.flow.replay_view.badges if flow_kind == "replay"
             else self.renderer.badges if (self._has_overlay and (not live or flow_kind in ("live", "recovery", "debug")))
             else []
         )
@@ -283,7 +276,7 @@ class MatchBridge(QObject):
             modelLabel=model_label,
             loading=not state.startup_ready and not state.model_failed,
             progress=(progress[1] / progress[2] if progress and progress[1] is not None and progress[2] else -1),
-            note=self.notice or calibration_error or state.note,
+            note=self.notice or calibration_error or self.display_note(state),
             noticeError=bool(self.notice or calibration_error),
             historyWarning=state.history_warning or "",
             sourceTime=f"{state.source_ref.timestamp_seconds:.2f}",
@@ -345,10 +338,40 @@ class MatchBridge(QObject):
             self._has_interactive = int_rgba is not None
             self._interactive_revision += 1
 
-    def _refresh(self, receipt=None):
-        self.notice = receipt.reason if receipt is not None and receipt.status == "rejected" else ""
+    @property
+    def closed(self):
+        return self._closed
+
+    @property
+    def displayed_state(self):
+        return self._shown
+
+    @property
+    def display_size(self):
+        return self._display_size
+
+    def clear_registration_vertices(self):
+        self._manual_vertices.clear()
+
+    def display_note(self, snapshot):
+        if self._feedback is not None:
+            initial_note, message = self._feedback
+            if snapshot.note == initial_note:
+                return message
+            self._feedback = None
+        return snapshot.note
+
+    def publish_local_change(self, *, notice=None):
+        if notice is not None:
+            self.notice = notice
         self._local_revision += 1
         self._publish()
+
+    def refresh_view(self, receipt=None, *, feedback=None):
+        self.notice = receipt.reason if receipt is not None and receipt.status == "rejected" else ""
+        if feedback is not None:
+            self._feedback = (self.match.snapshot().note, feedback)
+        self.publish_local_change()
         return receipt is None or receipt.status != "rejected"
 
     @Slot(float, float, bool, int)
@@ -382,11 +405,11 @@ class MatchBridge(QObject):
                         self._local_revision += 1
                         self._publish()
                         return
-                self._refresh()
+                self.refresh_view()
             return
         if shown.stage == "playback":
             self.live.click(shown, x, y, positive)
-            self._refresh()
+            self.refresh_view()
             return
         if shown.stage != "register" or shown.registration_locked:
             return
@@ -394,7 +417,7 @@ class MatchBridge(QObject):
             if not positive:
                 if self._manual_vertices:
                     self._manual_vertices.pop()
-                    self._refresh()
+                    self.refresh_view()
                 else:
                     last_manual = self.match.registration.last_manual_object
                     bindings = shown.units.bindings
@@ -411,7 +434,7 @@ class MatchBridge(QObject):
                     self._submit_manual_mask(vertices)
                 else:
                     self._manual_vertices = vertices
-                    self._refresh()
+                    self.refresh_view()
             return
         if self.mode == "Assign":
             if not positive:
@@ -423,7 +446,7 @@ class MatchBridge(QObject):
                 self._clear_terrain_ui()
                 self.selected = hit
                 self._edit_existing = True
-                self._refresh()
+                self.refresh_view()
                 return
             terrain_hit = self._terrain_at(shown, x, y)
             if terrain_hit is not None:
@@ -450,13 +473,15 @@ class MatchBridge(QObject):
                 self._edit_existing = False
         else:
             receipt = self.match.registration.point(self.selected, source, shown.source_ref, positive=positive)
-        self._refresh(receipt)
+        self.refresh_view(receipt)
 
     def _submit_manual_mask(self, vertices):
-        receipt = self.match.registration.manual_mask(self.selected, vertices, self._shown.source_ref)
+        shown = self._shown
+        source = transform_points(vertices, shown.board.homography["inverse_matrix"])
+        receipt = self.match.registration.manual_mask(self.selected, source, shown.source_ref)
         if receipt.status == "accepted":
             self._manual_vertices.clear()
-        self._refresh(receipt)
+        self.refresh_view(receipt)
 
     @Slot(float, float, float, float, int)
     def drawMaskRectangle(self, x0, y0, x1, y1, image_revision):
@@ -519,9 +544,7 @@ class MatchBridge(QObject):
         return None
 
     def _clear_terrain_ui(self):
-        self.flow._selected_terrain_id = ""
-        self.flow._terrain_info_open = False
-        self.flow._form_error = ""
+        self.flow.clear_terrain_selection()
 
     @Slot(str)
     def setMode(self, mode):
@@ -540,7 +563,7 @@ class MatchBridge(QObject):
             elif mode in ("Points", "Quad", "Rectangle") and self.selected in state.units.bindings and not self._edit_existing:
                 # After binding/front/fallback on a unit, returning to a drawing tool starts a new unit instead of overwriting it.
                 self.selected = max(self.match.registration.known_ids(), default=0) + 1
-            self._refresh()
+            self.refresh_view()
 
     @Slot(int)
     def selectMask(self, object_id):
@@ -549,7 +572,7 @@ class MatchBridge(QObject):
             self._clear_terrain_ui()
             self.selected, self.mode = object_id, "Assign"
             self._edit_existing = True
-            self._refresh()
+            self.refresh_view()
 
     @Slot()
     def newObject(self):
@@ -560,7 +583,7 @@ class MatchBridge(QObject):
             self._edit_existing = False
             if self.mode not in ("Quad", "Rectangle"):
                 self.mode = "Points"
-            self._refresh()
+            self.refresh_view()
 
     @Slot(str)
     @Slot(str, str)
@@ -578,7 +601,7 @@ class MatchBridge(QObject):
                     self.newObject()
                     return
                 self.mode = "Assign"
-            self._refresh(receipt)
+            self.refresh_view(receipt)
 
     @Slot(float, float, int)
     def hoverType(self, x, y, image_revision):
@@ -620,7 +643,7 @@ class MatchBridge(QObject):
             self._last_bound = None
         self._edit_existing = True
         self._hover_object_id = None
-        self._refresh(self.match.registration.unbind(self.selected))
+        self.refresh_view(self.match.registration.unbind(self.selected))
 
     @Slot()
     def undo(self):
@@ -628,15 +651,15 @@ class MatchBridge(QObject):
             if self.table_mode == "manual" and self.corner_points:
                 self.corner_points.pop()
                 self.corners = None
-            self._refresh()
+            self.refresh_view()
         elif self.flow.mode == "terrain":
             if self.flow.points:
                 self.flow.points.pop()
-                self._refresh()
+                self.refresh_view()
         else:
             if self._manual_vertices:
                 self._manual_vertices.pop()
-                self._refresh()
+                self.refresh_view()
                 return
             prompts = self.match.snapshot().registration_prompts
             receipt = self.match.registration.undo_point()
@@ -646,7 +669,7 @@ class MatchBridge(QObject):
             elif prompts and receipt.status != "rejected":
                 self.selected = prompts[-1]["object_id"]
                 self._edit_existing = False
-            self._refresh(receipt)
+            self.refresh_view(receipt)
 
     @Slot()
     def detectCorners(self):
@@ -655,27 +678,25 @@ class MatchBridge(QObject):
             return
         self.table_mode, self.corner_method = "detecting", "lsd"
         self.corners, self.corner_points = None, []
-        if self._detection is None:
-            self._detection = self._executor.submit(detect_table, state.source_image.copy())
-        self._refresh()
+        self.refresh_view(self.match.calibration.detect_corners(state.source_ref))
 
     @Slot()
     def manualCorners(self):
         if self._snapshot.stage == "table":
             self.table_mode, self.corner_method = "manual", "manual"
             self.corners, self.corner_points = None, []
-            self._refresh()
+            self.refresh_view()
 
     @Slot()
     def reviewDimensions(self):
         if self.corners is not None:
             self.table_mode = "dimensions"
-            self._refresh()
+            self.refresh_view()
 
     @Slot()
     def backToCorners(self):
         self.table_mode = "manual" if self.corner_method == "manual" else "review"
-        self._refresh()
+        self.refresh_view()
 
     @Slot(str, str, result=bool)
     def confirmTable(self, width, depth):
@@ -686,42 +707,40 @@ class MatchBridge(QObject):
             self._local_revision += 1
             self._publish()
             return False
-        boundary = dict(corners=self.corners, corner_order=["TL", "TR", "BR", "BL"], method=self.corner_method,
-                        confirmed=True, board_size_in=size, board_size_mm=[value * 25.4 for value in size],
-                        dimensions_confirmed=True, coordinate_space="source_image_pixels")
+        boundary = {"method": self.corner_method}
         receipt = self.match.calibration.confirm_table(self.corners, boundary, board_size_in=size)
-        return self._refresh(receipt)
+        return self.refresh_view(receipt)
 
     @Slot(QUrl, str)
     def importList(self, url, side):
         if url.isLocalFile():
-            self._refresh(self.match.registration.import_unit_list(url.toLocalFile(), side))
+            self.refresh_view(self.match.registration.import_unit_list(url.toLocalFile(), side))
 
     @Slot()
     def finish(self):
         if self._manual_vertices:
-            self._refresh(CommandReceipt("rejected", "Finish the four corners or undo the draft before saving."))
+            self.refresh_view(CommandReceipt("rejected", "Finish the four corners or undo the draft before saving."))
             return
         if self.flow.mode == "terrain":
             if self.flow.points:
-                self._refresh(CommandReceipt("rejected", "Finish or cancel the terrain polygon before saving."))
+                self.refresh_view(CommandReceipt("rejected", "Finish or cancel the terrain polygon before saving."))
                 return
             self.flow.mode = "live"
         self._clear_terrain_ui()
-        self._refresh(self.match.registration.finish_registration())
+        self.refresh_view(self.match.registration.finish_registration())
 
     @Slot()
     def start(self):
         if self._manual_vertices:
-            self._refresh(CommandReceipt("rejected", "Finish the four corners or undo the draft before starting."))
+            self.refresh_view(CommandReceipt("rejected", "Finish the four corners or undo the draft before starting."))
             return
         if self.flow.mode == "terrain":
             if self.flow.points:
-                self._refresh(CommandReceipt("rejected", "Finish or cancel the terrain polygon before starting."))
+                self.refresh_view(CommandReceipt("rejected", "Finish or cancel the terrain polygon before starting."))
                 return
             self.flow.mode = "live"
         self._clear_terrain_ui()
-        self._refresh(self.match.start())
+        self.refresh_view(self.match.start())
 
     @Slot()
     def reset(self):
@@ -734,12 +753,12 @@ class MatchBridge(QObject):
             self._edit_existing = False
             self._hover_object_id = None
             self.live.clear()
-        self._refresh(receipt)
+        self.refresh_view(receipt)
 
     @Slot(QUrl)
     def loadArchive(self, path):
         if not path.isLocalFile():
-            self._refresh(CommandReceipt("rejected", "Choose a local registration file or folder."))
+            self.refresh_view(CommandReceipt("rejected", "Choose a local registration file or folder."))
             return
         receipt = self.match.registration.load_archive(path.toLocalFile())
         if receipt.status != "rejected":
@@ -753,25 +772,25 @@ class MatchBridge(QObject):
             self.mode = "Assign"
             self._manual_vertices.clear()
             self.corners, self.corner_points = None, []
-        self._refresh(receipt)
+        self.refresh_view(receipt)
 
     @Slot(str)
     def liveTool(self, tool):
         if not self._closed:
             self.live.set_tool(tool, self.match.snapshot())
-            self._refresh()
+            self.refresh_view()
 
     @Slot(str)
     def inspectUnit(self, unit_id):
         if not self._closed:
             self.live.inspect(unit_id, self.match.snapshot())
-            self._refresh()
+            self.refresh_view()
 
     @Slot(float, float)
     def moveUnitCard(self, x, y):
         if not self._closed:
             self.live.set_card_anchor(x, y)
-            self._refresh()
+            self.refresh_view()
 
     @Slot(float, float)
     def setViewportSize(self, width, height):
@@ -782,19 +801,19 @@ class MatchBridge(QObject):
     def moveOrder(self, order):
         if not self._closed:
             self.live.set_order(order, self.match.snapshot())
-            self._refresh()
+            self.refresh_view()
 
     @Slot()
     def clearSelection(self):
         if not self._closed:
             self.live.clear()
-            self._refresh()
+            self.refresh_view()
 
     @Slot()
     def doneTool(self):
         if not self._closed:
             self.live.done()
-            self._refresh()
+            self.refresh_view()
 
     @Slot()
     def escapeLive(self):
@@ -803,7 +822,7 @@ class MatchBridge(QObject):
                 self.flow.action("cancel")
                 return
             self.live.escape()
-            self._refresh()
+            self.refresh_view()
 
     @Slot(str, bool)
     def setOverlay(self, overlay, enabled):
@@ -820,7 +839,7 @@ class MatchBridge(QObject):
             return
         self._saved_overlays = None
         self._saved_replay_overlays = None
-        self._refresh()
+        self.refresh_view()
 
     @Slot()
     def toggleAllOverlays(self):
@@ -837,7 +856,7 @@ class MatchBridge(QObject):
                 else:
                     self.show_trays = self.show_labels = True
                 self._saved_replay_overlays = None
-            self._refresh()
+            self.refresh_view()
             return
         any_on = self.show_masks or self.show_trays or self.show_labels or self.show_terrain
         if any_on:
@@ -850,7 +869,7 @@ class MatchBridge(QObject):
             else:
                 self.show_masks = self.show_trays = self.show_labels = self.show_terrain = True
             self._saved_overlays = None
-        self._refresh()
+        self.refresh_view()
 
     @Slot()
     def close(self):
@@ -858,8 +877,5 @@ class MatchBridge(QObject):
             return
         self._closed = True
         self.timer.stop()
-        if self._detection is not None:
-            self._detection.cancel()
-        self._executor.shutdown(wait=False, cancel_futures=True)
         self.renderer.close()
         self.match.close()

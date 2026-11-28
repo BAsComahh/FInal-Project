@@ -139,22 +139,6 @@ class GameData:
         current.geometry_revision += 1
         return prediction
 
-    def snapshot(self):
-        """Freeze one observation without copying the growing match history."""
-        current = self.current
-        frame = current.prediction_frame if current.prediction is not None else current.frame
-        frame = None if frame is None else frame.copy()
-        return GameData(
-            board=deepcopy(self.board), units=deepcopy(self.units), rules=deepcopy(self.rules),
-            tracking=deepcopy(self.tracking),
-            current=CurrentData(frame=frame, prediction=deepcopy(current.prediction),
-                                prediction_frame=frame if current.prediction is not None else None,
-                                prediction_metadata=deepcopy(current.prediction_metadata),
-                                view_revision=current.view_revision, geometry_frame=current.geometry_frame,
-                                geometry_revision=current.geometry_revision),
-            reference_folder=self.reference_folder,
-        )
-
     def start_history(self, folder, source):
         """Start one persistent registration; analysis snapshots never own a writer."""
         if self.history_store is not None:
@@ -202,10 +186,6 @@ class GameData:
         if self.motion_recorder is not None and self.motion_recorder.has_active:
             self.record_history(kind="interruption", source=source, interruption=reason)
 
-    def accept_manual_recovery(self, prediction, frame, metadata, object_id, *, source, disappearance_seconds):
-        return self.accept_recovery(prediction, frame, metadata, object_id, source=source,
-                                    disappearance_seconds=disappearance_seconds, method="manual")
-
     def accept_recovery(self, prediction, frame, metadata, object_id, *, source, disappearance_seconds, method="manual"):
         """Accept one confirmed existing ID; drafts never reach this method."""
         if method not in ("manual", "reviewed", "automatic"):
@@ -233,9 +213,6 @@ class GameData:
         self.accept_observation(prediction, frame, metadata, disappearance_seconds=disappearance_seconds)
         self.record_history(kind=f"{method}_recovery", source=source,
                             recovery={"unit_id": unit_id, "object_id": object_id, "method": method})
-
-    def fail_manual_recovery(self, object_id, source):
-        return self.fail_recovery(object_id, source, method="manual")
 
     def fail_recovery(self, object_id, source, *, method="manual", error=None):
         """A consumed but unsuccessful update invalidates only its target."""

@@ -5,7 +5,8 @@ import numpy as np
 from PIL import Image
 import sys
 
-from .segmenter import _load_image, _pick_device
+from components.image_io import load_image as _load_image
+from components.torch_runtime import bind_cuda_device, default_device
 
 
 def check_point_dependencies(tool="tools.sam3_click_segmenter"):
@@ -50,8 +51,7 @@ class Sam3PointSegmenter:
             self.model_id, local_files_only=True, output_loading_info=True)
         if info.get("missing_keys") or info.get("mismatched_keys"):
             raise ValueError("Checkpoint does not contain all required SAM3 point-prompt weights")
-        from components.tracking.edgetam import bind_cuda_device
-        device = self.device or _pick_device()
+        device = self.device or default_device()
         bind_cuda_device(device)
         model = model.to(device=device, dtype=torch.float32).eval()
         self.processor, self.model = processor, model
@@ -76,7 +76,6 @@ class Sam3PointSegmenter:
             raise ValueError("labels must contain one 0/1 value per point and at least one positive point")
         self._load_model()
         import torch
-        from components.tracking.edgetam import bind_cuda_device
 
         bind_cuda_device(self.device)
         inputs = self.processor(images=self._pil_image, input_points=[[points.tolist()]],

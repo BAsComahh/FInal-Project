@@ -1,13 +1,10 @@
 """Serialize model operations outside the playback/UI thread."""
 
 from concurrent.futures import CancelledError, ThreadPoolExecutor
-from copy import copy, deepcopy
-import ctypes
-from ctypes import wintypes
+from copy import deepcopy
 import importlib.metadata
 import hashlib
 import json
-from pathlib import Path
 from threading import Lock
 from time import perf_counter
 import traceback
@@ -17,66 +14,13 @@ import numpy as np
 
 from .config import DEFAULT_TRACKER, PROJECT_ROOT, AUTO_RECOVERY_ENABLED
 from . import config
+from .diagnostics import gpu_memory_diagnostics, process_memory_mib
 from components.sam3.video import VideoPredictor
 from components.tracking import create_tracker
-from components.tracking.edgetam import bind_cuda_device, video_session_diagnostics
+from components.tracking.recovery import clip_recovery_mask, masks_overlap
+from components.torch_runtime import bind_cuda_device
+from components.tracking.hf_session import video_session_diagnostics
 from components.boundary_detection.tray.temporal import TrayStability
-
-
-def _process_memory_mib():
-    try:
-        class _PROCESS_MEMORY_COUNTERS(ctypes.Structure):
-            _fields_ = [
-                ("cb", wintypes.DWORD),
-                ("PageFaultCount", wintypes.DWORD),
-                ("PeakWorkingSetSize", ctypes.c_size_t),
-                ("WorkingSetSize", ctypes.c_size_t),
-                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
-                ("QuotaPagedPoolUsage", ctypes.c_size_t),
-                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
-                ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
-                ("PagefileUsage", ctypes.c_size_t),
-                ("PeakPagefileUsage", ctypes.c_size_t),
-            ]
-
-        psapi = ctypes.WinDLL("psapi", use_last_error=True)
-        psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESS_MEMORY_COUNTERS), wintypes.DWORD]
-        psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
-        counters = _PROCESS_MEMORY_COUNTERS(cb=ctypes.sizeof(_PROCESS_MEMORY_COUNTERS))
-        if psapi.GetProcessMemoryInfo(kernel32.GetCurrentProcess(), ctypes.byref(counters), counters.cb):
-            return {
-                "working_set_mib": round(counters.WorkingSetSize / (1024 ** 2), 2),
-                "peak_working_set_mib": round(counters.PeakWorkingSetSize / (1024 ** 2), 2),
-                "commit_mib": round(counters.PagefileUsage / (1024 ** 2), 2),
-                "peak_commit_mib": round(counters.PeakPagefileUsage / (1024 ** 2), 2),
-                "nonpaged_pool_kib": round(counters.QuotaNonPagedPoolUsage / 1024, 2),
-            }
-    except Exception:
-        pass
-    return {}
-
-
-def _gpu_memory_diagnostics(device):
-    try:
-        import torch
-
-        if not torch.cuda.is_available():
-            return {"available": False, "device": str(device or "cpu")}
-        target = torch.device(device) if device and str(device).startswith("cuda") else torch.device(f"cuda:{torch.cuda.current_device()}")
-        idx = target.index if target.index is not None else torch.cuda.current_device()
-        return {
-            "available": True,
-            "device": f"cuda:{idx}",
-            "thread_current_device": f"cuda:{torch.cuda.current_device()}",
-            "gpu_name": torch.cuda.get_device_name(idx),
-            "allocated_mib": round(torch.cuda.memory_allocated(idx) / (1024 ** 2), 2),
-            "reserved_mib": round(torch.cuda.memory_reserved(idx) / (1024 ** 2), 2),
-            "max_allocated_mib": round(torch.cuda.max_memory_allocated(idx) / (1024 ** 2), 2),
-        }
-    except Exception as error:
-        return {"available": False, "device": str(device), "error": str(error)}
 
 
 def _point_ids(clicks):
@@ -216,7 +160,7 @@ class TaskWorker:
                 if index is None:
                     continue
                 try:
-                    if np.any(masks[index] & occupied):
+                    if masks_overlap(masks[index], occupied):
                         raise ValueError("Candidate overlaps an occupied normal unit")
                     if row["automatic"]:
                         def mark_consumed():
@@ -252,8 +196,8 @@ class TaskWorker:
         candidates = () if request is None else request.get("automatic_candidates", ())
         manual = None if request is None else request.get("recovery_candidate")
         return {
-            "process_memory": _process_memory_mib(),
-            "gpu": _gpu_memory_diagnostics(device),
+            "process_memory": process_memory_mib(),
+            "gpu": gpu_memory_diagnostics(device),
             "predictor_session": video_session_diagnostics(getattr(self.predictor, "session", None)),
             "tracker_session": video_session_diagnostics(getattr(self.tracker, "session", None)) if self.tracker is not None else None,
             "automatic_candidates": len(candidates),
@@ -261,56 +205,113 @@ class TaskWorker:
             "manual_candidate": bool(manual is not None and getattr(getattr(manual, "backend", None), "session", None) is not None),
         }
 
+    def _load_models(self, request):
+        self.predictor.load()
+        if self.tracker is not None:
+            self.tracker.load()
+        if self.automatic is not None:
+            self.automatic_progress = ("Loading recovery SAM text and DINO models", None, None)
+            try:
+                self.automatic.load()
+            except Exception as error:
+                print(f"Automatic recovery unavailable; manual recovery retained: {error}", flush=True)
+            else:
+                from components.sam3.segmenter import share_sam3_vision_weights
+
+                self.automatic_progress = ("Checking shared SAM3 vision weights", None, None)
+                self.sam3_shared_weight_bytes = share_sam3_vision_weights(self.predictor, self.automatic.segmenter)
+            finally:
+                self.automatic_progress = None
+        if self.facing is not None:
+            self.facing_progress = ("Loading and warming DVMNet facing", None, None)
+            try:
+                self.facing.device = self.predictor.device
+                self.facing.load()
+            except Exception as error:
+                self.facing.error = str(error)
+                self.facing.model = None
+                print(f"DVMNet facing unavailable; tracking retained: {error}", flush=True)
+            finally:
+                self.facing_progress = None
+
+    def _prepare_initial_frame(self, request):
+        self.predictor.prepare_initial_frame(request["frame"], source_frame=request["metadata"]["frame_index"])
+
+    def _reset_models(self, request):
+        self.predictor.reset()
+        if self.tracker is not None:
+            self.tracker.reset()
+            self.tracker_initialized = False
+        self.prompts.clear()
+        if self.automatic is not None:
+            self.automatic.reset_references()
+        self.facing_references.clear()
+        self.facing_states.clear()
+        self.facing_fronts.clear()
+
+    _MODEL_LIFECYCLE = {"load": _load_models, "prepare": _prepare_initial_frame, "reset": _reset_models}
+
+    def _propagate(self, request):
+        if not self.tracker_initialized:
+            raise ValueError("Finish the registered-mask handoff before tracking")
+        backend = self.tracker if self.tracker is not None else self.predictor
+        prediction = backend.propagate(request["frame"],
+            source_frame=request["metadata"]["frame_index"])
+        candidate = request.get("recovery_candidate")
+        if candidate is not None:
+            if candidate.cancelled.is_set():
+                candidate.release()
+            else:
+                try:
+                    request["candidate_result"] = candidate.advance(request["frame"], request["metadata"]["frame_index"])
+                except Exception as error:
+                    request["candidate_error"] = _detached_candidate_error(error)
+        request["automatic_updates"] = []
+        for candidate in request.get("automatic_candidates", ()):
+            if candidate.cancelled.is_set():
+                candidate.release()
+                continue
+            try:
+                result = candidate.advance(request["frame"], request["metadata"]["frame_index"])
+                request["automatic_updates"].append((candidate, result, None))
+            except Exception as error:
+                request["automatic_updates"].append((candidate, None, _detached_candidate_error(error)))
+        return prediction
+
+    def _confirm_recovery(self, request):
+        candidate = request["recovery_candidate"]
+        result = candidate.advance(request["frame"], request["metadata"]["frame_index"])
+        mask = result["masks"][0]
+        if not mask.any():
+            raise ValueError("Candidate disappeared before confirmation. Retry on a visible target.")
+        candidate._check()
+        prompt = request.get("prompt") or {}
+        normal_ids = prompt.get("normal_ids", [])
+        normal_labels = prompt.get("normal_labels") or {}
+        if normal_ids:
+            if self.tracker.source_frame != request["metadata"]["frame_index"] or request.get("prediction") is None:
+                raise ValueError("Wait for matching normal-unit observations before confirming recovery")
+            observation = request["prediction"]
+            mask = clip_recovery_mask(mask, zip(observation["object_ids"], observation["masks"]),
+                                      normal_ids, normal_labels, overlap_limit=config.RECOVERY_OVERLAP_REJECT_RATIO)
+
+        def mark_consumed():
+            candidate._check()
+            request["recovery_consumed"] = True
+
+        prediction = self.tracker.update_mask(request["frame"], request["recovery_object_id"], mask,
+            source_frame=request["metadata"]["frame_index"], on_consumed=mark_consumed)
+        request["recovery_applied"] = True
+        candidate.release()
+        return prediction
+
     def _run(self, request):
         started = perf_counter()
         kind = request["kind"]
         bind_cuda_device(self.predictor.device or (getattr(self.tracker, "device", None) if self.tracker is not None else None))
         try:
-            if kind == "load":
-                self.predictor.load()
-                if self.tracker is not None:
-                    self.tracker.load()
-                if self.automatic is not None:
-                    self.automatic_progress = ("Loading recovery SAM text and DINO models", None, None)
-                    try:
-                        self.automatic.load()
-                    except Exception as error:
-                        print(f"Automatic recovery unavailable; manual recovery retained: {error}", flush=True)
-                    else:
-                        from components.sam3.segmenter import share_sam3_vision_weights
-
-                        self.automatic_progress = ("Checking shared SAM3 vision weights", None, None)
-                        self.sam3_shared_weight_bytes = share_sam3_vision_weights(self.predictor, self.automatic.segmenter)
-                    finally:
-                        self.automatic_progress = None
-                if self.facing is not None:
-                    self.facing_progress = ("Loading and warming DVMNet facing", None, None)
-                    try:
-                        self.facing.device = self.predictor.device
-                        self.facing.load()
-                    except Exception as error:
-                        self.facing.error = str(error)
-                        self.facing.model = None
-                        print(f"DVMNet facing unavailable; tracking retained: {error}", flush=True)
-                    finally:
-                        self.facing_progress = None
-                request["runtime_diagnostics"] = self.last_diagnostics = self.diagnostics(request)
-                return None
-            if kind == "prepare":
-                self.predictor.prepare_initial_frame(request["frame"], source_frame=request["metadata"]["frame_index"])
-                request["runtime_diagnostics"] = self.last_diagnostics = self.diagnostics(request)
-                return None
-            if kind == "reset":
-                self.predictor.reset()
-                if self.tracker is not None:
-                    self.tracker.reset()
-                    self.tracker_initialized = False
-                self.prompts.clear()
-                if self.automatic is not None:
-                    self.automatic.references.clear()
-                self.facing_references.clear()
-                self.facing_states.clear()
-                self.facing_fronts.clear()
+            if operation := self._MODEL_LIFECYCLE.get(kind):
+                operation(self, request)
                 request["runtime_diagnostics"] = self.last_diagnostics = self.diagnostics(request)
                 return None
             if kind == "replace":
@@ -337,41 +338,15 @@ class TaskWorker:
                     self.predictor.reset()
                 self.tracker_initialized = True
             elif kind == "recalibrate":
-                backend = copy(self.tracker if self.tracker is not None else self.predictor)
-                # Detach the session before reset: the old backend remains valid until commit.
-                if hasattr(backend, "session"):
-                    backend.session = None
-                backend.reset()
+                live_backend = self.tracker if self.tracker is not None else self.predictor
+                backend = live_backend.clone_detached()
                 initial = request["prediction"]
                 recovery = {"recoverable_ids": initial["unseeded_ids"]} if self.tracker_name == "edgetam" else {}
                 prediction = backend.initialize(request["frame"], initial["object_ids"], initial["masks"],
                                                 source_frame=request["metadata"]["frame_index"], **recovery)
                 request["new_backend"] = backend
             elif kind == "propagate":
-                if not self.tracker_initialized:
-                    raise ValueError("Finish the registered-mask handoff before tracking")
-                backend = self.tracker if self.tracker is not None else self.predictor
-                prediction = backend.propagate(request["frame"],
-                    source_frame=request["metadata"]["frame_index"])
-                candidate = request.get("recovery_candidate")
-                if candidate is not None:
-                    if candidate.cancelled.is_set():
-                        candidate.release()
-                    else:
-                        try:
-                            request["candidate_result"] = candidate.advance(request["frame"], request["metadata"]["frame_index"])
-                        except Exception as error:
-                            request["candidate_error"] = _detached_candidate_error(error)
-                request["automatic_updates"] = []
-                for candidate in request.get("automatic_candidates", ()):
-                    if candidate.cancelled.is_set():
-                        candidate.release()
-                        continue
-                    try:
-                        result = candidate.advance(request["frame"], request["metadata"]["frame_index"])
-                        request["automatic_updates"].append((candidate, result, None))
-                    except Exception as error:
-                        request["automatic_updates"].append((candidate, None, _detached_candidate_error(error)))
+                prediction = self._propagate(request)
             elif kind == "automatic_recovery":
                 prediction = self._automatic_recovery(request)
             elif kind in ("recovery_seed", "recovery_seed_mask", "recovery_point", "recovery_advance"):
@@ -385,53 +360,7 @@ class TaskWorker:
                     return candidate.correct(request["frame"], request["prompt"]["point"], request["prompt"]["positive"], source_frame)
                 return candidate.advance(request["frame"], source_frame)
             elif kind == "recovery_commit":
-                candidate = request["recovery_candidate"]
-                result = candidate.advance(request["frame"], request["metadata"]["frame_index"])
-                mask = result["masks"][0]
-                if not mask.any():
-                    raise ValueError("Candidate disappeared before confirmation. Retry on a visible target.")
-                candidate._check()
-                prompt = request.get("prompt") or {}
-                normal_ids = prompt.get("normal_ids", [])
-                normal_labels = prompt.get("normal_labels") or {}
-                if normal_ids:
-                    if self.tracker.source_frame != request["metadata"]["frame_index"] or request.get("prediction") is None:
-                        raise ValueError("Wait for matching normal-unit observations before confirming recovery")
-                    cand_area = int(np.count_nonzero(mask))
-                    occupied = np.zeros(mask.shape, bool)
-                    conflicts = []
-                    for obj, other in zip(request["prediction"]["object_ids"], request["prediction"]["masks"]):
-                        if obj not in normal_ids:
-                            continue
-                        occupied |= other
-                        inter = int(np.count_nonzero(mask & other))
-                        if inter == 0:
-                            continue
-                        other_area = int(np.count_nonzero(other))
-                        ratio = max(inter / max(1, cand_area), inter / max(1, other_area))
-                        if ratio >= config.RECOVERY_OVERLAP_REJECT_RATIO:
-                            conflicts.append((normal_labels.get(obj, f"Object {obj}"), ratio))
-                    if conflicts:
-                        conflicts.sort(key=lambda item: -item[1])
-                        summary = ", ".join(f"{uid} ({ratio:.0%})" for uid, ratio in conflicts)
-                        raise ValueError(
-                            f"Candidate overlaps normally tracked unit {summary}. Adjust the mask or Correct that unit first."
-                        )
-                    total_overlap = int(np.count_nonzero(mask & occupied))
-                    if total_overlap > 0:
-                        if total_overlap / max(1, cand_area) >= 0.50:
-                            raise ValueError("Candidate is mostly covered by normally tracked units. Adjust the mask or Correct them first.")
-                        mask = mask & ~occupied
-                        if not mask.any():
-                            raise ValueError("Candidate has no unoccupied pixels left. Adjust the mask or Clear / Retry.")
-                def mark_consumed():
-                    candidate._check()
-                    request["recovery_consumed"] = True
-
-                prediction = self.tracker.update_mask(request["frame"], request["recovery_object_id"], mask,
-                    source_frame=request["metadata"]["frame_index"], on_consumed=mark_consumed)
-                request["recovery_applied"] = True
-                candidate.release()
+                prediction = self._confirm_recovery(request)
             elif kind in ("trays", "facing"):
                 prediction = dict(request["prediction"])
                 if kind == "trays":

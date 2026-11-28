@@ -1,10 +1,8 @@
 """Source clock, one serial model queue and accepted observations/history."""
 from copy import deepcopy
-import faulthandler
-import json
 from pathlib import Path
 import sys
-from time import perf_counter, time
+from time import perf_counter
 import cv2
 import numpy as np
 from components.video_io import VideoSource
@@ -12,11 +10,15 @@ from components.tracking.status import validate_disappearance_seconds
 from components.motion_history import MotionRecorder
 from . import config
 from .automatic_recovery import AutomaticRecovery
+from .calibration import Calibration
+from .recovery import Recovery
+from .registration import Registration
+from .diagnostics import open_fault_log, close_fault_log, write_runtime_diagnostics
 from .task_worker import TaskWorker
 from .tray_worker import TrayWorker
 
 class MatchSession:
-    def __init__(self, video, data, *, model_id="facebook/sam3", device=None, start=0, seconds=None,
+    def __init__(self, video, data, *, sample, model_id="facebook/sam3", device=None, start=0, seconds=None,
                  inference_fps=config.DEFAULT_INFERENCE_FPS, output_dir=None,
                  profile=False, tray_search=config.DEFAULT_TRAY_SEARCH, tracker=config.DEFAULT_TRACKER, tracker_model=None, tracker_cache=None):
         if seconds is not None and (seconds <= 0 or not np.isfinite(seconds)):
@@ -30,13 +32,7 @@ class MatchSession:
                                                    rotation_tolerance_deg=config.MOTION_ROTATION_TOLERANCE_DEG,
                                                    settle_seconds=config.MOTION_SETTLE_SECONDS)
         self.output_dir = Path(output_dir) if output_dir is not None else config.DEFAULT_OUTPUT_DIR
-        self._fault_file = None
-        try:
-            self.output_dir.mkdir(parents=True, exist_ok=True)
-            self._fault_file = (self.output_dir / "crash_traceback.log").open("a", encoding="utf-8")
-            faulthandler.enable(file=self._fault_file, all_threads=True)
-        except Exception:
-            self._fault_file = None
+        self._fault_file = open_fault_log(self.output_dir)
         self.worker = TaskWorker(model_id, device, profile=profile, tray_search=tray_search,
                                  tracker=tracker, tracker_model=tracker_model, tracker_cache=tracker_cache)
         self.trays = TrayWorker(tray_search, self.worker.tray_stability)
@@ -50,9 +46,7 @@ class MatchSession:
                 self.source.close()
             self.worker.close()
             self.trays.close()
-            if self._fault_file is not None:
-                self._fault_file.close()
-                self._fault_file = None
+            close_fault_log(self._fault_file)
             raise
         self.initial_frame = self.data.current.frame
         self.registration_start_frame = self.source.frame_index
@@ -77,7 +71,9 @@ class MatchSession:
         self.playback_started = False
         self.prediction_raw_frame = None
         self.presented_frame = None
-        self.recovery = None
+        self.registration = Registration(self, sample)
+        self.calibration = Calibration(self, sample)
+        self.recovery = Recovery(self, sample)
         self.automatic_recovery = AutomaticRecovery(self)
         self.next_inference_time = 0.0
         self.last_submitted_frame = -1
@@ -94,33 +90,48 @@ class MatchSession:
     def inference_interval(self):
         return 0.0 if self.inference_fps is None else 1 / self.inference_fps
 
-    def _write_diagnostics(self, event, *, request=None, error=None, extra=None):
-        try:
-            folder = Path(self.data.reference_folder) if self.data.reference_folder is not None else self.output_dir
-            folder.mkdir(parents=True, exist_ok=True)
-            metadata = (request or {}).get("metadata") or {}
-            payload = {
-                "wall_time": time(),
-                "event": event,
-                "generation": self.generation if request is None else request.get("generation", self.generation),
-                "kind": None if request is None else request.get("kind"),
-                "backend": self.worker.tracker_name,
-                "source_frame_index": metadata.get("frame_index", self.source.frame_index if self.source is not None else None),
-                "source_timestamp_seconds": metadata.get("timestamp_seconds"),
-                "diagnostics": ((request or {}).get("runtime_diagnostics")
-                                or (self.worker.diagnostics(request) if not self.worker.busy else self.worker.last_diagnostics)),
-            }
-            if error is not None:
-                payload["error"] = str(error)
-                payload["error_type"] = type(error).__name__ if isinstance(error, BaseException) else "Error"
-            if request is not None and request.get("error_traceback"):
-                payload["traceback"] = request["error_traceback"]
-            if extra:
-                payload.update(extra)
-            with (folder / "runtime_diagnostics.jsonl").open("a", encoding="utf-8") as stream:
-                stream.write(json.dumps(payload, ensure_ascii=False) + "\n")
-        except Exception:
-            pass
+    def install_registration(self, draft, folder):
+        """Install a validated registration in the source and history lifecycle."""
+        data, metadata = self.data, draft["metadata"]
+        self.generation += 1
+        self.automatic_recovery.invalidate("Registration archive loaded", reset=True)
+        self.recovery.cancel(force=True)
+        self.trays.invalidate()
+        self.tray_versions.clear()
+        old_source, self.source = self.source, draft["source"]
+        old_source.close()
+        self.start = metadata["frame_index"] / self.source.fps
+        self.end_index = self.source.frame_count - 1
+        if self.playback_seconds is not None:
+            self.end_index = min(self.end_index, int((self.start + self.playback_seconds) * self.source.fps) - 1)
+        self.initial_frame = draft["raw"]
+        self.registration_start_frame = metadata["frame_index"]
+        self.prediction_raw_frame = draft["raw"]
+        self.presented_frame = None
+        self.needs_reset = True
+        self.needs_load = not self.worker.models_loaded
+        self.needs_prepare = False
+        self.startup_ready = self.model_failed = self.playing = self.pending_play = False
+        self.worker.tracker_initialized = False
+        self.last_submitted_frame = -1
+        self.next_inference_time = 0
+        self.registration.restore_draft_prompts(metadata.get("clicks", []))
+        data.board, data.units, data.rules = draft["board"], draft["roster"], draft["rules"]
+        data.current.frame, data.current.prediction = draft["frame"], None
+        data.tracking.clear()
+        data.history.clear()
+        data.global_history.clear()
+        data.calibrations.clear()
+        self.configure_trays()
+        self.pending_trays.clear()
+        data.reference_folder = folder
+        data.record_calibration(metadata)
+        data.start_history(folder, metadata)
+        data.accept_observation(draft["prediction"], draft["frame"], metadata,
+                                disappearance_seconds=self.disappearance_seconds)
+        data.record_history(kind="registration")
+        self.mark_changed()
+        self.note = f"Loaded {len(draft['prediction']['object_ids'])} saved masks. Preparing tracking; Start video when ready. New run: {folder}"
 
     def _history_stores(self):
         current = [self.data.history_store] if self.data.history_store is not None else []
@@ -145,7 +156,7 @@ class MatchSession:
         if errors != self._history_errors:
             for path, error in errors:
                 print(f"History not saved: {path}: {error}. Retrying; pending data retained in RAM.", file=sys.stderr, flush=True)
-                self._write_diagnostics("history_error", error=error, extra={"history_path": path})
+                write_runtime_diagnostics(self, "history_error", error=error, extra={"history_path": path})
             if not errors and self._history_errors:
                 print("History writes resumed; any remaining queued updates are draining.", flush=True)
             self._history_errors = errors
@@ -273,7 +284,7 @@ class MatchSession:
         self.automatic_recovery.observe()
         if self.worker.busy or self.closed:
             return
-        if calibration._context is not None and calibration.submit_pending():
+        if calibration.submit_pending():
             return
         if self.needs_reset:
             self.needs_reset = False
@@ -314,7 +325,7 @@ class MatchSession:
                     raw_frame=request.get("raw_frame"), prediction=prediction, generation=request["generation"],
                     tray_context=request["tray_context"], tray_epoch=request["tray_epoch"],
                     tray_attempts=request.get("tray_attempts", {}), tracking=request["tracking"])
-        elif calibration._context is None and (request := self.automatic_recovery.take_request()) is not None:
+        elif not calibration.active and (request := self.automatic_recovery.take_request()) is not None:
             kind, values = request
             self.worker.submit(kind, **values, previous_trays=self.trays.attempts)
         elif (self.playing and self.data.current.prediction is not None and not self.model_failed and not registration.updating_points
@@ -333,80 +344,6 @@ class MatchSession:
             candidate = self.recovery.for_propagation()
             if candidate is not None and self.source.frame_index > candidate.backend.source_frame:
                 self.worker.submit("recovery_advance", **self.source_sample(), recovery_candidate=candidate)
-
-    def _accept_recovery_result(self, request, prediction, error):
-        if prediction is not None and self.pending_trays:
-            prediction = {**prediction, "trays": {}, "tray_errors": {}}
-        if request["metadata"].get("calibration_version") != self.data.board.calibration_version:
-            self.recovery.accept(request, None, ValueError("Calibration changed. Start a new recovery."))
-            return
-        candidate = request["recovery_candidate"]
-        cancelled = candidate is not self.recovery._candidate or candidate.cancelled.is_set()
-        consumed = request.get("recovery_consumed")
-        if cancelled:
-            if request["kind"] != "recovery_commit" or not consumed:
-                return
-            error = ValueError("Confirmed update was invalidated after the backend consumed it.")
-        if request["kind"] == "recovery_commit" and consumed:
-            self.trays.invalidate((request["recovery_object_id"],))
-            object_id = request["recovery_object_id"]
-            method = (request.get("prompt") or {}).get("method", "manual")
-            if error is None:
-                try:
-                    self.data.accept_recovery(prediction, request["frame"], request["metadata"], object_id,
-                                              source=self.source.metadata(), disappearance_seconds=self.disappearance_seconds, method=method)
-                    self.worker.commit_facing(request, (object_id,))
-                    self.trays.attempts.update(request.get("tray_attempts") or {})
-                    self.prediction_raw_frame = request.get("raw_frame")
-                    self._geometry_visible.update(self._visible_geometry_ids() & {object_id})
-                except Exception as failure:
-                    error = failure
-            if error is not None:
-                self.data.fail_recovery(object_id, self.source.metadata(), method=method, error=error)
-            consumed_frame = self.worker.tracker.source_frame
-            if consumed_frame is None:
-                consumed_frame = request["metadata"]["frame_index"]
-            self.last_submitted_frame = max(self.last_submitted_frame, consumed_frame)
-            self.next_inference_time = perf_counter() + self.inference_interval
-        self.recovery.accept(request, prediction, error)
-        self.mark_changed()
-
-    def _accept_automatic_result(self, request, prediction, error):
-        if prediction is not None and self.pending_trays:
-            prediction = {**prediction, "trays": {}, "tray_errors": {}}
-        valid = self.automatic_recovery.valid(request)
-        if request.get("automatic_consumed"):
-            self.trays.invalidate(request["automatic_consumed"])
-        rows = {row["object_id"]: row for row in request.get("automatic_rows", ())}
-        for obj in request.get("automatic_consumed", []):
-            row = rows.get(obj, {})
-            failure = error or row.get("update_error") or request.get("automatic_error")
-            if valid and error is None and prediction is not None and obj in request.get("automatic_applied", []):
-                try:
-                    self.data.accept_recovery(prediction, request["frame"], request["metadata"], obj,
-                                              source=self.source.metadata(), disappearance_seconds=self.disappearance_seconds,
-                                              method="automatic")
-                    self.worker.commit_facing(request, (obj,))
-                    self.trays.attempts.update(request.get("tray_attempts") or {})
-                    self.prediction_raw_frame = request.get("raw_frame")
-                    self._geometry_visible.update(self._visible_geometry_ids() & {obj})
-                    continue
-                except Exception as accept_error:
-                    failure = accept_error
-                    row["reason"] = str(accept_error) or type(accept_error).__name__
-            if request["metadata"].get("calibration_version") == self.data.board.calibration_version:
-                self.data.fail_recovery(obj, self.source.metadata(), method="automatic", error=failure)
-        self.automatic_recovery.accept(request, error or request.get("automatic_error"))
-        consumed = self.worker.tracker.source_frame
-        if consumed is not None:
-            self.last_submitted_frame = max(self.last_submitted_frame, consumed)
-        self.next_inference_time = perf_counter()
-        if valid:
-            unresolved = sum(self.data.tracking.get(uid) is not None and self.data.tracking[uid].status == "failed"
-                             for uid in request["automatic_request"]["unit_ids"])
-            self.note = (f"Recovery: {unresolved} unit(s) need human input." if unresolved else
-                         f"Recovery: {len(request.get('automatic_applied', []))} unit(s) recovered automatically.")
-        self.mark_changed()
 
     def _needs_facing_task(self):
         return bool(self.worker.facing is not None and self.worker.facing_references)
@@ -489,24 +426,24 @@ class MatchSession:
             request, prediction, error = completed
             diag_error = error or request.get("automatic_error") or request.get("candidate_error")
             if diag_error is not None or request.get("runtime_diagnostics") is not None:
-                self._write_diagnostics("task_error" if diag_error is not None else request["kind"],
+                write_runtime_diagnostics(self, "task_error" if diag_error is not None else request["kind"],
                                         request=request, error=diag_error)
             if request["generation"] == self.generation:
                 if request["kind"] == "facing":
                     self._accept_geometry(request, prediction, error)
                     prediction = error = None
                 elif request["kind"] == "automatic_recovery":
-                    self._accept_automatic_result(request, prediction, error)
+                    self.automatic_recovery.accept_worker_result(request, prediction, error)
                     prediction = error = None
                 elif request["kind"].startswith("recovery_"):
-                    self._accept_recovery_result(request, prediction, error)
+                    self.recovery.accept_worker_result(request, prediction, error)
                     prediction = error = None
                 elif request.get("recovery_candidate") is not None and self.recovery is not None:
                     self.recovery.accept(request, request.get("candidate_result"), request.get("candidate_error"))
                 self.automatic_recovery.accept_propagation(request)
                 if self.recovery is not None:
                     for candidate, result, failure in request.get("automatic_updates", []):
-                        if candidate is self.recovery._candidate:
+                        if self.recovery.owns_candidate(candidate):
                             self.recovery.accept({**request, "recovery_candidate": candidate}, result, failure)
                 registration.accept_prompt_result(request, prediction)
                 if request["kind"] == "trays" and self.data.current.prediction is None:
@@ -657,11 +594,6 @@ class MatchSession:
             if not store.close():
                 print(f"History not saved on exit: {store.path}: {store.pending_count} updates remain in RAM; "
                       f"they will be lost when the process exits. {store.error}", file=sys.stderr, flush=True)
-        self._write_diagnostics("session_closed")
-        if self._fault_file is not None:
-            try:
-                faulthandler.disable()
-                self._fault_file.close()
-            except Exception:
-                pass
-            self._fault_file = None
+        write_runtime_diagnostics(self, "session_closed")
+        close_fault_log(self._fault_file)
+        self._fault_file = None

@@ -326,13 +326,11 @@ P1：影响规则可信度，建议优先处理。P2：影响数据表达、交�
 
 - [x] Q01 共享 LOS 接口在判断弧线及射线之前检查双方基础与有效 Height，返回 unavailable 并列出受影响单位。未知高度的遮挡仍保守判断。行内检查覆盖双方缺失、单方缺失、有效高度未知及高度齐全的无遮挡场景。
 
-### Q02 · P1 · 场景不完整的 LOS 保护只存在于界面
+### Q02 · P1 · 场景不完整的 LOS 保护
 
-位置：[当前查询入口](application/geometry.py)、[queries.py:47](components/game_rules/queries.py#L47)、[CLI](tools/query_rules.py)。
+位置：[应用查询](application/geometry.py)、[共享查询](components/game_rules/queries.py)、[CLI](tools/query_rules.py)。
 
-UI 的 `_query` 搜索 warning 中的字符串 `incomplete`，将 clear 改为 uncertain；独立 CLI 直接调用组件，绕过这层保护。同一输入包含“Mask 3 没有有效托盘”的警告，行内实际得到：**组件 clear，UI uncertain**。修改警告文案还可能让字符串保护失效。
-
-- [ ] Q02 将场景完整性规则收回共享查询层，让 UI 与 CLI 一致；使用明确的完整性数据表达，避免依赖英文 warning 子串。这也是一次可减少前端特殊分支的精简。
+- [x] Q02 已由共享 LOS 查询读取 `geometry_complete`。应用规则场景用明确标志记录已注册单位是否缺有效托盘。第三章复核用同一场景对照，应用入口与独立 CLI 在完整场景均返回 clear，缺几何时均返回 uncertain。不依赖英文提示字样。
 
 ### Q03 · P2 · 托盘待确认信息和部分查询警告在传递中丢失
 

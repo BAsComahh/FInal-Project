@@ -6,13 +6,17 @@ The released ``cutie-base-mega.pth`` goes in its ``weights`` directory, or
 No optional dependency or checkpoint is downloaded by this adapter.
 """
 
+from copy import copy
+
 from numbers import Integral
 from pathlib import Path
 import sys
 
 import numpy as np
 
-from .edgetam import bind_cuda_device
+from components.torch_runtime import bind_cuda_device, default_device
+from . import enable_tracking_dependencies
+from .inputs import source_index, validate_frame_bgr
 
 
 _REPOSITORY = "https://github.com/hkchengrex/Cutie"
@@ -40,9 +44,7 @@ class CutieTracker:
         self.load_progress = ("Loading Cutie dependencies", None, None)
         try:
             project = Path(__file__).resolve().parents[2]
-            dependencies = project / "outputs" / "tracking_dependencies"
-            if dependencies.is_dir() and str(dependencies) not in sys.path:
-                sys.path.insert(0, str(dependencies))
+            enable_tracking_dependencies()
             repository = project / "vendor" / "cutie"
             if (repository / "cutie" / "inference" / "inference_core.py").is_file():
                 if str(repository) not in sys.path:
@@ -90,10 +92,7 @@ class CutieTracker:
                     "the released tracking checkpoint."
                 )
             if self.device is None:
-                self.device = (
-                    f"cuda:{max(range(torch.cuda.device_count()), key=lambda i: torch.cuda.get_device_properties(i).total_memory)}"
-                    if torch.cuda.is_available() else "cpu"
-                )
+                self.device = default_device()
             self.load_progress = ("Preparing Cutie configuration", None, None)
             with initialize_config_dir(version_base="1.3.2", config_dir=str(package / "config")):
                 cfg = compose(config_name="eval_config", overrides=["dataset=generic"])
@@ -113,6 +112,12 @@ class CutieTracker:
         finally:
             self.load_progress = None
 
+    def clone_detached(self):
+        """Reuse loaded weights in a draft with no mutable live session."""
+        clone = copy(self)
+        clone.reset()
+        return clone
+
     def reset(self):
         """Discard every per-video memory store while retaining the loaded model."""
         self.processor = None
@@ -120,19 +125,6 @@ class CutieTracker:
         self.index = -1
         self.source_frame = None
         self._image_shape = None
-
-    @staticmethod
-    def _validate_frame(frame):
-        if (not isinstance(frame, np.ndarray) or frame.dtype != np.uint8
-                or frame.ndim != 3 or frame.shape[2] != 3 or min(frame.shape[:2]) < 1):
-            raise ValueError("Cutie expects a nonempty uint8 BGR frame with shape (H, W, 3)")
-
-    @staticmethod
-    def _source_index(value, default):
-        value = default if value is None else value
-        if isinstance(value, (bool, np.bool_)) or not isinstance(value, Integral) or value < 0:
-            raise ValueError("source_frame must be a nonnegative integer")
-        return int(value)
 
     def _frame_tensor(self, frame):
         import torch
@@ -150,7 +142,7 @@ class CutieTracker:
 
     def initialize(self, frame, object_ids, masks, *, source_frame=None):
         """Memorize initial instances, mapping external IDs to consecutive labels."""
-        self._validate_frame(frame)
+        validate_frame_bgr(frame, "Cutie")
         object_ids = list(object_ids)
         if (not object_ids or any(isinstance(value, (bool, np.bool_))
                                  or not isinstance(value, Integral) or value <= 0
@@ -162,7 +154,7 @@ class CutieTracker:
         if (not isinstance(masks, np.ndarray) or masks.dtype != np.bool_
                 or masks.shape != (len(object_ids), *shape)):
             raise ValueError("Initial masks must be bool with shape (len(object_ids), H, W)")
-        source_frame = self._source_index(source_frame, 0)
+        source_frame = source_index(source_frame, 0)
         labels = np.zeros(shape, dtype=np.int64)
         # Match the app's drawing order: the last registered mask owns overlapping pixels.
         for label, mask in enumerate(masks, start=1):
@@ -188,10 +180,10 @@ class CutieTracker:
         """Consume one later frame without replay, lookahead, or prompt edits."""
         if self.processor is None:
             raise ValueError("Initialize Cutie with the registered masks before propagation")
-        self._validate_frame(frame)
+        validate_frame_bgr(frame, "Cutie")
         if frame.shape[:2] != self._image_shape:
             raise ValueError("Frame size changed; reset and register the new video first")
-        source_frame = self._source_index(source_frame, self.source_frame + 1)
+        source_frame = source_index(source_frame, self.source_frame + 1)
         if source_frame <= self.source_frame:
             raise ValueError("Cutie propagation requires a strictly later source frame")
         import torch

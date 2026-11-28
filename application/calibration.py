@@ -1,11 +1,14 @@
 """Table calibration and the isolated B08 replacement transaction."""
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 import json
 from pathlib import Path
 from time import perf_counter
 import numpy as np
 import cv2
+from components.boundary_detection.table import detect_table
 from components.homography import warp_table
+from components.homography.geometry import CORNER_NAMES, homography_matrix
 from components.recalibration import prepare_recalibration
 from .contracts import command, CommandReceipt, freeze
 from .config import DEFAULT_BOARD_SIZE_IN
@@ -14,13 +17,27 @@ def _read_tray_calibration(path):
     data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
     if not isinstance(data, dict):
         raise ValueError("Calibration must be a homography JSON object")
-    matrix = np.asarray(data.get("image_to_board"), dtype=float)
+    error = "Tray calibration needs image_to_board and positive board_size, both using mm"
+    matrix = homography_matrix(data.get("image_to_board"), message=error)
     board_size = np.asarray(data.get("board_size"), dtype=float)
-    if (matrix.shape != (3, 3) or not np.isfinite(matrix).all()
-            or np.linalg.matrix_rank(matrix) != 3 or board_size.shape != (2,)
+    if (np.linalg.matrix_rank(matrix) != 3 or board_size.shape != (2,)
             or not np.isfinite(board_size).all() or np.any(board_size <= 0)):
-        raise ValueError("Tray calibration needs image_to_board and positive board_size, both using mm")
+        raise ValueError(error)
     return matrix, tuple(board_size)
+
+
+def _confirmed_boundary(boundary, homography, board_size_mm):
+    if boundary is not None and not isinstance(boundary, dict):
+        raise ValueError("Table boundary metadata must be an object")
+    result = deepcopy(boundary) if boundary is not None else {}
+    result.update(
+        corners=dict(zip(CORNER_NAMES, homography["source_corners"].tolist())),
+        corner_order=list(CORNER_NAMES), coordinate_space="source_image_pixels",
+        board_size_mm=list(map(float, board_size_mm)),
+        board_size_in=[float(value / 25.4) for value in board_size_mm],
+        success=True, confirmed=True, dimensions_confirmed=True,
+    )
+    return result
 
 
 def configure_board(data, calibration=None, board_size_in=None):
@@ -36,10 +53,17 @@ def configure_board(data, calibration=None, board_size_in=None):
     data.board.image_to_plane = data.board.source_to_plane
 
 class Calibration:
-    def __init__(self, session):
+    def __init__(self, session, sample):
         self._session = session
         self._data = session.data
         self._context = None
+        self._sample = sample
+        self._detection = None
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="table-detection")
+
+    @property
+    def active(self):
+        return self._context is not None
 
     @property
     def status(self):
@@ -47,6 +71,42 @@ class Calibration:
         return None if context is None else freeze({"draft": True if context["draft"] is not None else None,
             "pending": True if context["pending"] is not None else None, "error": context["error"],
             "request_id": id(context["token"])})
+
+    def _detection_context(self):
+        token = self._context["token"] if self._context is not None else None
+        return self._session.generation, self._data.board.calibration_version, token
+
+    @command
+    def detect_corners(self, reference):
+        """Analyze the referenced raw image without applying a calibration."""
+        if self._session.closed or (self._data.board.homography is not None and not self.active):
+            raise ValueError("Open table calibration before detecting corners.")
+        snapshot = self._sample(reference)
+        identity = self._detection_context()
+        if self._detection is not None:
+            old_identity, future = self._detection
+            if old_identity == identity:
+                return CommandReceipt("pending")
+            future.cancel()
+        self._detection = identity, self._executor.submit(detect_table, snapshot["raw_frame"].copy())
+        return CommandReceipt("pending")
+
+    def take_detected_corners(self):
+        if self._detection is None or not self._detection[1].done():
+            return None
+        identity, future = self._detection
+        self._detection = None
+        if identity != self._detection_context():
+            return None
+        try:
+            result = future.result()
+        except Exception as error:
+            return CommandReceipt("rejected", str(error))
+        return CommandReceipt("accepted", value=result)
+
+    def close(self):
+        self._detection = None
+        self._executor.shutdown(wait=False, cancel_futures=True)
 
     @command
     def confirm_table(self, corners, boundary, *, board_size_in=None):
@@ -58,6 +118,7 @@ class Calibration:
         if size_mm.shape != (2,) or not np.isfinite(size_mm).all() or np.any(size_mm <= 0):
             raise ValueError("Board length and width must be positive inch dimensions.")
         result = warp_table(self._session.initial_frame, corners, board_size=size_mm)
+        boundary_record = _confirmed_boundary(boundary, result, size_mm)
         if self._data.board.source_to_plane is not None:
             scale = np.diag([*(size_mm / self._data.board.board_size_mm), 1.0])
             self._data.board.source_to_plane = scale @ self._data.board.source_to_plane
@@ -66,7 +127,7 @@ class Calibration:
         self._data.board.board_size_mm = tuple(size_mm)
         self._data.board.homography = {key: value for key, value in result.items() if key != "image"}
         self._data.current.frame = result["image"]
-        self._data.board.table_boundary = deepcopy(boundary)
+        self._data.board.table_boundary = boundary_record
         self._data.board.calibration_version += 1
         if self._data.board.source_to_plane is not None:
             self._data.board.image_to_plane = self._data.board.source_to_plane @ self._data.board.homography["inverse_matrix"]
@@ -128,6 +189,8 @@ class Calibration:
         corners, boundary, size = context["pending"]
         try:
             draft = prepare_recalibration(self._data, raw, corners, boundary, size)
+            board = draft["board"]
+            board.table_boundary = _confirmed_boundary(boundary, board.homography, board.board_size_mm)
         except (ValueError, cv2.error) as error:
             context["pending"] = None
             self._session.note = f"Recalibration not applied: {error}"

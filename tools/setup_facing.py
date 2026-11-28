@@ -11,6 +11,9 @@ import sys
 import urllib.parse
 import urllib.request
 
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from components.facing.dvmnet import REVISION, SOURCE_HASHES, WEIGHT_HASHES
 from tools.setup_tracking import ROOT, PROTECTED, checksum, download, versions
 

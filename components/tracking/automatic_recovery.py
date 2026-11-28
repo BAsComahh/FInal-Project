@@ -5,18 +5,18 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from components.dinov2 import DinoV2Extractor, rank_candidates
-from components.dinov2.type_features import _references
+from components.dinov2 import DinoV2Extractor, load_references, rank_candidates
 from components.dinov2.matching import rank_similarities
 from components.registration.references import extract_references
 from components.sam3 import Sam3Segmenter
+from .recovery import masks_overlap
 
 
 def decide_matches(unit_ids, references, candidates, masks, occupied, *, similarity, margin):
     """Conservative gating; never force a one-to-one assignment or steal occupied pixels."""
     if (not np.isfinite([similarity, margin]).all() or not -1 <= similarity <= 1 or not 0 <= margin <= 2):
         raise ValueError("Invalid automatic-recovery similarity/margin configuration")
-    eligible = [i for i, mask in enumerate(masks) if mask.any() and not np.any(mask & occupied)]
+    eligible = [i for i, mask in enumerate(masks) if mask.any() and not masks_overlap(mask, occupied)]
     ranked = rank_candidates(unit_ids, references, candidates[eligible])
     return _gate_rankings(ranked["rankings"], eligible, masks, similarity, margin)
 
@@ -28,7 +28,7 @@ def _gate_rankings(rows, eligible, masks, similarity, margin):
     contested = set()
     for i, row in enumerate(plausible):
         for other in plausible[i + 1:]:
-            if np.any(masks[row["candidate_ids"][0]] & masks[other["candidate_ids"][0]]):
+            if masks_overlap(masks[row["candidate_ids"][0]], masks[other["candidate_ids"][0]]):
                 contested.update((row["unit_id"], other["unit_id"]))
     for row in rows:
         index = row["candidate_ids"][0] if row["candidate_ids"] else None
@@ -107,7 +107,7 @@ def _align_inconclusive(extractor, ids, rows, reference_images, candidate_images
         if uid not in attempts or not alternative["automatic"]:
             continue
         mask = masks[alternative["candidate_id"]]
-        if not any(other != uid and np.any(mask & claim) for other, claim in raw_claims):
+        if not any(other != uid and masks_overlap(mask, claim) for other, claim in raw_claims):
             result[index] = {**alternative, "reason": "Automatic match (2D aligned)", "aligned": True}
     return result
 
@@ -116,12 +116,17 @@ class AutomaticRecoveryEngine:
     def __init__(self, device=None):
         self.segmenter = Sam3Segmenter(device=device)
         self.extractor = DinoV2Extractor(device=device)
-        self.references = {}
+        self._references = {}
+        self._images = {}
         self.load_error = None
+
+    def reset_references(self):
+        self._references.clear()
+        self._images.clear()
 
     def load(self):
         try:
-            self.segmenter._load_model()
+            self.segmenter.load()
             self.extractor.load()
         except Exception as error:
             self.load_error = str(error)
@@ -134,15 +139,18 @@ class AutomaticRecoveryEngine:
             raise ValueError(f"Automatic recovery models unavailable: {self.load_error}")
         if cancelled.is_set():
             raise ValueError("Automatic search cancelled")
-        root, images, samples, _ = _references(folder)
-        available = {sample["unit_id"]: image for sample, image in zip(samples, images)}
+        root, images, samples, _ = load_references(folder, image_cache=self._images)
+        available = {sample["unit_id"]: ((root, sample["unit_id"], sample["cutout_sha256"]), image)
+                     for sample, image in zip(samples, images)}
         ids = [target["unit_id"] for target in targets]
         if len(set(ids)) != len(ids) or set(ids) - available.keys():
             raise ValueError("Automatic targets must be registered missing instances")
-        new_ids = [uid for uid in ids if (str(root), uid) not in self.references]
-        if new_ids:
-            vectors = self.extractor.encode([available[uid] for uid in new_ids])
-            self.references.update({(str(root), uid): vector for uid, vector in zip(new_ids, vectors)})
+        keys = {key for key, _ in available.values()}
+        self._references = {key: vector for key, vector in self._references.items() if key in keys}
+        missing = [available[uid] for uid in ids if available[uid][0] not in self._references]
+        if missing:
+            vectors = self.extractor.encode([image for _, image in missing])
+            self._references.update({key: vector for (key, _), vector in zip(missing, vectors)})
         detection = self.segmenter.segment(frame, prompt, threshold=detection_threshold)
         if cancelled.is_set():
             raise ValueError("Automatic search cancelled")
@@ -153,11 +161,11 @@ class AutomaticRecoveryEngine:
         vectors = self.extractor.encode(candidate_images)
         if cancelled.is_set():
             raise ValueError("Automatic search cancelled")
-        raw_references = np.asarray([self.references[(str(root), uid)] for uid in ids])
+        raw_references = np.asarray([self._references[available[uid][0]] for uid in ids])
         rows = decide_matches(ids, raw_references, vectors, masks, occupied, similarity=similarity, margin=margin)
         if alignment_targets:
             try:
-                rows = _align_inconclusive(self.extractor, ids, rows, [available[uid] for uid in ids],
+                rows = _align_inconclusive(self.extractor, ids, rows, [available[uid][1] for uid in ids],
                                            candidate_images, raw_references, vectors, masks, similarity, margin,
                                            alignment_targets)
             except Exception as error:

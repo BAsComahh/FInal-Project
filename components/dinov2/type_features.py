@@ -1,6 +1,7 @@
 """Replace type features from one completed registration without stale samples."""
 
 from datetime import datetime, timezone
+from io import BytesIO
 import hashlib
 import json
 from pathlib import Path
@@ -25,7 +26,12 @@ def _inside(root, relative):
     return path
 
 
-def _references(reference_dir):
+def load_references(reference_dir, *, image_cache=None):
+    """Read completed registration references, optionally reusing unchanged cutouts.
+
+    The cache is for one owner and is replaced with this registration's files.
+    Returned images should be treated as read-only if a cache is supplied.
+    """
     root = Path(reference_dir).resolve()
     registration = _read_json(root / "prompts.json")
     if registration.get("registration_complete") is not True:
@@ -34,6 +40,7 @@ def _references(reference_dir):
     if not isinstance(entries, list):
         raise ValueError("instances.json must contain an instances list")
     images, samples, skipped, seen = [], [], [], set()
+    loaded = {}
     for entry in entries:
         if entry.get("empty"):
             skipped.append({"object_id": entry.get("object_id"), "unit_id": entry.get("unit_id"),
@@ -52,10 +59,20 @@ def _references(reference_dir):
         if not isinstance(info.get("cutout"), str) or not info["cutout"]:
             raise ValueError(f"Non-empty reference has no cutout: {selection}")
         cutout = _inside(root, str(selection.parent.relative_to(root) / info["cutout"]))
-        with Image.open(cutout) as image:
-            if "A" not in image.getbands():
-                raise ValueError(f"Reference cutout has no alpha mask: {cutout}")
-            rgba = image.convert("RGBA")
+        stamp = cutout.stat()
+        signature = stamp.st_mtime_ns, stamp.st_ctime_ns, stamp.st_size
+        cached = image_cache.get(cutout) if image_cache is not None else None
+        if cached is not None and cached[0] == signature:
+            _, digest, rgba = cached
+        else:
+            content = cutout.read_bytes()
+            digest = hashlib.sha256(content).hexdigest()
+            with Image.open(BytesIO(content)) as image:
+                if "A" not in image.getbands():
+                    raise ValueError(f"Reference cutout has no alpha mask: {cutout}")
+                rgba = image.convert("RGBA")
+        if image_cache is not None:
+            loaded[cutout] = (signature, digest, rgba)
         if rgba.getchannel("A").getbbox() is None:
             skipped.append({"unit_id": unit_id, "reason": "empty_alpha"})
             continue
@@ -63,10 +80,13 @@ def _references(reference_dir):
         samples.append({"row": len(samples), "unit_id": unit_id, "type_id": type_id,
                         "object_id": info.get("object_id"), "source": info.get("source"),
                         "selection": str(selection.relative_to(root)), "cutout": str(cutout.relative_to(root)),
-                        "cutout_sha256": hashlib.sha256(cutout.read_bytes()).hexdigest(),
+                        "cutout_sha256": digest,
                         "unit": info.get("unit", {}), "unit_type": info.get("unit_type", {})})
     if not samples:
         raise ValueError("No labelled, non-empty references; existing feature file was not changed")
+    if image_cache is not None:
+        image_cache.clear()
+        image_cache.update(loaded)
     return root, images, samples, skipped
 
 
@@ -78,7 +98,7 @@ def update_type_features(reference_dir, output=None, *, extractor=None, batch_si
     """
     if batch_size < 1:
         raise ValueError("batch_size must be positive")
-    root, images, samples, skipped = _references(reference_dir)
+    root, images, samples, skipped = load_references(reference_dir)
     output = Path(output).resolve() if output is not None else root / "type_features.npz"
     if output.suffix.lower() != ".npz":
         raise ValueError("Feature output must have an .npz extension")

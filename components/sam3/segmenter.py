@@ -5,15 +5,7 @@ import numpy as np
 from PIL import Image
 
 from components.image_io import load_image as _load_image
-
-def _pick_device():
-    import torch
-
-    if not torch.cuda.is_available():
-        return "cpu"
-    index = max(range(torch.cuda.device_count()),
-                key=lambda i: torch.cuda.get_device_properties(i).total_memory)
-    return f"cuda:{index}"
+from components.torch_runtime import bind_cuda_device, default_device
 
 
 def share_sam3_vision_weights(predictor, segmenter):
@@ -85,14 +77,13 @@ class Sam3Segmenter:
         self.model = None
         self.processor = None
 
-    def _load_model(self):
+    def load(self):
         if self.model is not None:
             return
         import torch
         from transformers import Sam3Model, Sam3Processor
-        from components.tracking.edgetam import bind_cuda_device
 
-        device = self.device or _pick_device()
+        device = self.device or default_device()
         bind_cuda_device(device)
         processor = Sam3Processor.from_pretrained(self.model_id, local_files_only=True)
         model, info = Sam3Model.from_pretrained(
@@ -115,11 +106,10 @@ class Sam3Segmenter:
         threshold = float(threshold)
         if not np.isfinite(threshold) or not 0 <= threshold <= 1:
             raise ValueError("threshold must be between 0 and 1")
-        self._load_model()
+        self.load()
         import torch
 
-        if torch.cuda.is_available() and self.model.device.type == "cuda":
-            torch.cuda.set_device(self.model.device)
+        bind_cuda_device(self.model.device)
         pil_image = Image.fromarray(cv2.cvtColor(image, cv2.COLOR_BGR2RGB))
         inputs = self.processor(images=pil_image, text=prompt, return_tensors="pt").to(self.model.device)
         with torch.inference_mode():

@@ -266,27 +266,14 @@ Rectangle {
                         font.pixelSize: panel.theme.textXs
                         font.weight: Font.DemiBold
                     }
-                    TextField {
+                    ConsoleTextField {
+                        fieldTheme: panel.theme
                         id: labelField
                         objectName: "terrainEditLabel"
                         Layout.fillWidth: true
                         text: panel.editLabel
                         selectByMouse: true
-                        color: panel.theme.ink
                         placeholderText: "e.g. Forest, Ruin, Hill"
-                        placeholderTextColor: panel.theme.inkMuted
-                        selectionColor: panel.theme.accentSoft
-                        selectedTextColor: panel.theme.ink
-                        font.family: panel.theme.fontBody
-                        font.pixelSize: panel.theme.textSm
-                        leftPadding: 10
-                        rightPadding: 10
-                        background: Rectangle {
-                            radius: panel.theme.radiusSm
-                            color: panel.theme.bgTrack
-                            border.width: labelField.activeFocus ? 1.5 : 1
-                            border.color: labelField.activeFocus ? panel.theme.selection : panel.theme.border
-                        }
                         onActiveFocusChanged: {
                             if (activeFocus) panel.focusedInputs += 1
                             else panel.focusedInputs = Math.max(0, panel.focusedInputs - 1)
@@ -338,7 +325,10 @@ Rectangle {
                         font.pixelSize: panel.theme.textXs
                         font.weight: Font.DemiBold
                     }
-                    TextField {
+                    ConsoleTextField {
+                        fieldTheme: panel.theme
+                        fieldBackground: panel.isObstacle ? panel.theme.bgSubtle : panel.theme.bgTrack
+                        emphasizeFocus: !panel.isObstacle
                         id: heightField
                         objectName: "terrainEditHeight"
                         Layout.fillWidth: true
@@ -347,19 +337,6 @@ Rectangle {
                         selectByMouse: true
                         color: panel.isObstacle ? panel.theme.inkMuted : panel.theme.ink
                         placeholderText: "Leave empty if unknown"
-                        placeholderTextColor: panel.theme.inkMuted
-                        selectionColor: panel.theme.accentSoft
-                        selectedTextColor: panel.theme.ink
-                        font.family: panel.theme.fontBody
-                        font.pixelSize: panel.theme.textSm
-                        leftPadding: 10
-                        rightPadding: 10
-                        background: Rectangle {
-                            radius: panel.theme.radiusSm
-                            color: panel.isObstacle ? panel.theme.bgSubtle : panel.theme.bgTrack
-                            border.width: (!panel.isObstacle && heightField.activeFocus) ? 1.5 : 1
-                            border.color: (!panel.isObstacle && heightField.activeFocus) ? panel.theme.selection : panel.theme.border
-                        }
                         onActiveFocusChanged: {
                             if (activeFocus) panel.focusedInputs += 1
                             else panel.focusedInputs = Math.max(0, panel.focusedInputs - 1)

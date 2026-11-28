@@ -2,7 +2,6 @@
 
 from pathlib import Path
 
-import cv2
 import numpy as np
 
 from .config import BoundaryParameters, DEFAULT_CONFIG, initial_switches
@@ -80,15 +79,7 @@ def detect_table(image, *, config=DEFAULT_CONFIG, diagnostics=False):
     requesting correction of a table that could not be processed.
     """
     path = Path(image) if isinstance(image, (str, Path)) else None
-    image = load_image(path) if path is not None else image
-    if not isinstance(image, np.ndarray) or image.dtype != np.uint8 or image.size == 0:
-        raise ValueError("image must be a non-empty uint8 NumPy image or an image path")
-    if image.ndim == 2:
-        image = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
-    elif image.ndim == 3 and image.shape[2] == 4:
-        image = cv2.cvtColor(image, cv2.COLOR_BGRA2BGR)
-    elif image.ndim != 3 or image.shape[2] != 3:
-        raise ValueError("image must be grayscale, BGR or BGRA")
+    image = load_image(image)
 
     args = BoundaryParameters(config=Path(config), image=path)
     switches = initial_switches(args)

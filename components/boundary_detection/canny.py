@@ -5,6 +5,8 @@ from numbers import Integral
 import cv2
 import numpy as np
 
+from components.image_io import load_image
+
 from .scale import image_short_side, percent_to_length
 
 
@@ -13,7 +15,7 @@ def detect_edges(image, low=50, high=150, blur_size=5):
         raise ValueError("Thresholds must satisfy 0 <= low < high")
     if blur_size < 1 or blur_size % 2 == 0:
         raise ValueError("blur-size must be a positive odd number")
-    gray = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    gray = load_image(image, mode="gray")
     blurred = cv2.GaussianBlur(gray, (blur_size, blur_size), 0)
     return cv2.Canny(blurred, low, high, L2gradient=True)
 

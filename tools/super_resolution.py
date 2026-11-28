@@ -21,7 +21,7 @@ __all__ = ["upscale_image", "main"]
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", type=Path)
-    parser.add_argument("--gpu", type=int, default=0, help="Vulkan GPU index; RX 7900 XT is 0 on this machine")
+    parser.add_argument("--gpu", type=int, default=0, help="Vulkan GPU index for the local executable")
     parser.add_argument("--tile", type=int, default=128, help="Tile size in input pixels (at least 32)")
     parser.add_argument("--runtime-dir", type=Path, default=DEFAULT_RUNTIME)
     parser.add_argument("--output-dir", type=Path, default=PROJECT_ROOT / "outputs" / "real_esrgan")

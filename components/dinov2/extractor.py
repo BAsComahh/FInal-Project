@@ -7,6 +7,8 @@ from importlib.metadata import version
 import numpy as np
 from PIL import Image
 
+from components.torch_runtime import bind_cuda_device, default_device
+
 
 def normalize_rows(features):
     features = np.asarray(features, dtype=np.float32)
@@ -32,10 +34,7 @@ class DinoV2Extractor:
         from transformers import AutoImageProcessor, AutoModel
 
         if self.device is None:
-            self.device = (f"cuda:{max(range(torch.cuda.device_count()), key=lambda i: torch.cuda.get_device_properties(i).total_memory)}"
-                           if torch.cuda.is_available() else "cpu")
-        from components.tracking.edgetam import bind_cuda_device
-
+            self.device = default_device()
         bind_cuda_device(self.device)
         self.processor = AutoImageProcessor.from_pretrained(
             self.model_id, local_files_only=not self.allow_download)
@@ -83,8 +82,6 @@ class DinoV2Extractor:
             raise ValueError("batch_size must be positive")
         self.load()
         import torch
-
-        from components.tracking.edgetam import bind_cuda_device
 
         bind_cuda_device(self.device)
 

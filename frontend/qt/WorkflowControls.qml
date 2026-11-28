@@ -37,26 +37,6 @@ ColumnLayout {
         return theme.border
     }
 
-    // Styled dark numeric/text field
-    component DarkField: TextField {
-        id: df
-        readonly property Theme t: controls.theme
-        color: t.ink
-        placeholderTextColor: t.inkMuted
-        selectionColor: t.accentSoft
-        selectedTextColor: t.ink
-        font.family: t.fontBody
-        font.pixelSize: t.textSm
-        leftPadding: 10
-        rightPadding: 10
-        background: Rectangle {
-            radius: df.t.radiusSm
-            color: df.t.bgTrack
-            border.width: df.activeFocus ? 1.5 : 1
-            border.color: df.activeFocus ? df.t.selection : (df.hovered ? df.t.borderStrong : df.t.border)
-        }
-    }
-
     Rectangle {
         Layout.fillWidth: true
         implicitHeight: barContent.implicitHeight + 14
@@ -427,7 +407,9 @@ ColumnLayout {
                             }
                         }
                         Text { text: "L × W (in)"; color: controls.theme.inkSecondary; font.pixelSize: controls.theme.textSm }
-                        DarkField {
+                        ConsoleTextField {
+                            fieldTheme: controls.theme
+                            highlightOnHover: true
                             id: length
                             text: controls.uiState.boardWidth
                             Layout.preferredWidth: 68
@@ -435,7 +417,9 @@ ColumnLayout {
                             selectByMouse: true
                         }
                         Text { text: "×"; color: controls.theme.inkMuted }
-                        DarkField {
+                        ConsoleTextField {
+                            fieldTheme: controls.theme
+                            highlightOnHover: true
                             id: depth
                             text: controls.uiState.boardDepth
                             Layout.preferredWidth: 68

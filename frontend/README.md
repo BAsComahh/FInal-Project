@@ -66,10 +66,11 @@ frontend/image/                      独立图片分割与注册工具
 frontend/corner_picker.py            独立桌角工具
 frontend/boundary_viewer.py          独立边界阶段诊断
 application/app.py                   无窗口比赛入口、tick、快照、reset／close
-application/session.py               源时钟、结果接纳、generation、历史生命周期
+application/session.py               源时钟、调度、注册归档接纳及历史生命周期
+application/diagnostics.py           运行日志、故障栈与进程／GPU 内存探针
 application/task_worker.py           模型加载与串行任务
 application/registration.py          点草稿、绑定、目录和一次 reference 发布
-application/calibration.py           初始标定与独立 B08 事务
+application/calibration.py           自动桌角分析、初始标定与独立 B08 事务
 application/recovery.py              手动候选和目标确认
 application/automatic_recovery.py    单次搜索、预算和审核阶段
 application/geometry.py              同帧查询捕获、合并调度和结果版本
@@ -116,7 +117,7 @@ MatchApplication 内部的 GameData（不作为 UI 接口公开）
 
 `data.accept_observation(prediction, frame, metadata)` 接纳同一源帧的结果并更新正面估计；运行层核对任务 generation 后接纳后台结果；注册控制器在成功保存后启用失败判定和该次历史写入器。后续接纳传播结果或人工修改状态时记录历史。每条历史含独立 `sequence`、`kind`、接纳／操作时的 `frame_index`／`timestamp_seconds` 和几何自身的 `observation_frame_index`／`observation_timestamp_seconds`。两者可能不同，迟到几何不会把当前人工状态写到过去，也不能当作新的几何采样。按本局 `unit_id` 索引的 `units` 保存 type、有效属性、源坐标 `corners_source`／`center_source`、派生 `corners_mm`、`position_status`、追踪状态／可见性和 `state`（含 engaged／wavering／facing）。未知值保留 null，无有效托盘为 null／unavailable，available 不是准确率判断。相同源帧和内容不重复追加，同帧不同编辑按 sequence 保序。
 
-`app.match.snapshot()` 发布冻结展示数据，图像／mask 共享只读引用；查询在应用内捕获同帧场景与来源信息，历史回放使用自身固定读取边界。Space／Q 清除工具并回到最新实况。R 清空当前观测、绑定及短缓存，保留类型目录、桌面标定、原有地形及旧数据库；旧待写批次继续重试。矩形历史包含 `calibration_version`，对应最终坐标变换和尺寸保存在数据库与 `data.calibrations` 中，旧历史不随重新标定改写。
+`app.snapshot()` 发布冻结展示数据，图像／mask 共享只读引用；查询在应用内捕获同帧场景与来源信息，历史回放使用自身固定读取边界。Space／Q 清除工具并回到最新实况。R 清空当前观测、绑定及短缓存，保留类型目录、桌面标定、原有地形及旧数据库；旧待写批次继续重试。矩形历史包含 `calibration_version`，对应最终坐标变换和尺寸保存在数据库与 `data.calibrations` 中，旧历史不随重新标定改写。
 
 ## 短长历史存储
 
@@ -138,7 +139,7 @@ context = read_history_context("outputs/sam3_registration/frame_.../history.sqli
 
 ## 全局移动与旋转事件
 
-H03 将有效局部观测整理为独立的平移与旋转事件，两者允许同时发生、各自停稳结束。修改 [config.py](config.py) 后重启生效：
+H03 将有效局部观测整理为独立的平移与旋转事件，两者允许同时发生、各自停稳结束。修改 [config.py](../application/config.py) 后重启生效：
 
 ```python
 MOTION_POSITION_TOLERANCE_MM = 10.0
@@ -188,7 +189,7 @@ segment = read_event_history(history_path, events[0]["event_id"]) if events else
 
 完成注册后启用持续无 mask 判定。修改 [config.py](../application/config.py) 的 `TRACKING_DISAPPEARANCE_SECONDS` 可调整缺失阈值，默认 10 秒，须为正的有限数；程序启动时读取，不新增设置控件。首次无有效 mask 的源视频时间保存为 `disappeared_time`，不同源帧的后续缺失观测才推进计时。阈值前恢复非空 mask 自动清零；单纯卡顿、同帧刷新和显示冻结不累计新的失败证据。
 
-`app.session.data.tracking[unit_id]` 保存 `visibility`（最近一次是否有非空 mask）、`status`（tracking／pending／failed）、`disappeared_time`、最近观测帧／时间／标定版本及 `last_accepted_position`。最后位置有自己的源帧与版本；它表示按当前业务假设曾被接纳，不是测得的身份置信度。显式 `routed=True`／`removed=True` 的属性令记录不在场并排除失败名单；正式移除编辑入口尚未实现。
+`app.snapshot().tracking[unit_id]` 保存 `visibility`（最近一次是否有非空 mask）、`status`（tracking／pending／failed）、`disappeared_time`、最近观测帧／时间／标定版本及 `last_accepted_position`。最后位置有自己的源帧与版本；它表示按当前业务假设曾被接纳，不是测得的身份置信度。显式 `routed=True`／`removed=True` 的属性令记录不在场并排除失败名单；正式移除编辑入口尚未实现。
 
 Qt 的 A／B 关注栏显示 Estimated mask 和待审核候选。失败后原追踪器自行返回的 mask 仍保持失败，不进入规则或有效位置历史，独立恢复确认后才解除锁定。有 mask 但拟合失败时，位置几何单独标记不可用。
 
@@ -229,7 +230,7 @@ EdgeTAM 失败实例先进入内部 Missing；`recovery_phase=queued/searching` 
 
 当前采用 `KoW4 mini` 规则子集，提供托盘最近距离、基础 LOS 和普通移动／At the Double。冲锋、完整射击判断和自动战斗结算未加入；EdgeTAM 单次自动 ID 恢复已接入，见上文。规则来源与限制见 [game_rules](../components/game_rules/README.md)，需求核对见 [审计记录](../docs/Game%20information%20requirements%20audit.md)。
 
-先在桌面设置里确认物理尺寸并在 Registration 完成 mask、类型和初始正面登记。直播中可在单位信息卡点 `Info` 编辑规则资料。当前 Terrain 在 Live 工具栏，依次添加顶点、右键撤点、`Save polygon` 填写资料。已确认后续将 Terrain 移到 Registration，见 [TODO](../TODO.md#2-单位地形与可配置信息)。
+先在桌面设置里确认物理尺寸并在 Registration 完成 mask、类型和初始正面登记。直播中可在单位信息卡点 `Info` 编辑规则资料。Terrain 在未锁定的 Registration 工具栏。依次添加顶点，右键撤点，通过 `Save polygon` 填写资料。Live 和 Replay 只读显示已保存的地形。
 
 单位半环提供 Distance、LOS、Move。Distance 结果显示在测量连线上，LOS 和 Move 使用结果抽屉。Move 包含 `Double` 等指令选择。具体交互见 [Qt 客户端](qt/README.md)。
 

@@ -104,26 +104,13 @@ Rectangle {
                             stats: fieldCol.modelData.kind === "stats" ? (fieldCol.modelData.value || []) : []
                         }
 
-                        TextField {
+                        ConsoleTextField {
+                            fieldTheme: panel.theme
                             Layout.fillWidth: true
                             visible: fieldCol.modelData.kind === "text" || fieldCol.modelData.kind === "number"
                             text: (fieldCol.modelData.kind === "text" || fieldCol.modelData.kind === "number")
                                   ? String(fieldCol.modelData.value) : ""
                             selectByMouse: true
-                            color: panel.theme.ink
-                            placeholderTextColor: panel.theme.inkMuted
-                            selectionColor: panel.theme.accentSoft
-                            selectedTextColor: panel.theme.ink
-                            font.family: panel.theme.fontBody
-                            font.pixelSize: panel.theme.textSm
-                            leftPadding: 10
-                            rightPadding: 10
-                            background: Rectangle {
-                                radius: panel.theme.radiusSm
-                                color: panel.theme.bgTrack
-                                border.width: parent.activeFocus ? 1.5 : 1
-                                border.color: parent.activeFocus ? panel.theme.selection : panel.theme.border
-                            }
                             onTextEdited: panel.rows[fieldCol.index].value = text
                         }
 
