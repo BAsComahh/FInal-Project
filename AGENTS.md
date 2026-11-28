@@ -194,6 +194,19 @@ Record the intended design before substantial implementation and update it
 to reflect the final implementation afterward. Distinguish proposed designs,
 working implementations and measured accuracy; do not invent results.
 
+For each design, algorithm or experiment with an identifiable source, record
+its provenance in the corresponding entry in `项目思路.md`. Link the original
+paper, official documentation or source implementation for external work.
+For internal work, cite the project record or identify the dated decision.
+Explain what the project borrows, how its approach differs, and whether the
+work is proposed, implemented or validated. Keep this attribution in the
+design record even when it also appears in chat or a review report.
+
+Every paper cited in the body of `项目思路.md` must also have one entry in
+its opening “论文引用与用途对照” tables. Add or update both locations in
+the same change. Preserve existing BibTeX keys, label unsynced keys clearly,
+and distinguish current methods, background, experiments, and unused options.
+
 ## Verification
 
 The project is exploratory. The user requested that we avoid spending effort
