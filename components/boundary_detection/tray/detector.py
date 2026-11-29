@@ -38,7 +38,7 @@ class TrayConfig:
     min_single_edge_support: float = 0.20
     top_k: int = 5
     min_visible_fraction: float = 0.80
-    min_mask_fill: float = 0.85
+    min_mask_fill: float = 0.80
     min_adjacent_edge_support: float = 0.65
 
     def validate(self):

@@ -16,12 +16,13 @@ Item {
             id: pill
             required property var modelData
             readonly property bool isTerrain: modelData.kind === "terrain"
-            readonly property bool isDropHover: !isTerrain && badgeLayer.hoverObjectId > 0 && modelData.objectId === badgeLayer.hoverObjectId
+            readonly property bool isUnit: modelData.kind === "unit"
+            readonly property bool isDropHover: isUnit && badgeLayer.hoverObjectId > 0 && modelData.objectId === badgeLayer.hoverObjectId
             readonly property bool isSelected: isTerrain
                 ? (Boolean(modelData.active) || (badgeLayer.selectedTerrainId.length > 0 && modelData.unitId === badgeLayer.selectedTerrainId))
-                : (Boolean(modelData.active) || (badgeLayer.selectedUnitId.length > 0 && modelData.unitId === badgeLayer.selectedUnitId))
-            readonly property bool isTarget: !isTerrain && badgeLayer.targetUnitId.length > 0 && modelData.unitId === badgeLayer.targetUnitId
-            readonly property bool isNeedsWork: !isTerrain && ((modelData.unitId || "").length === 0 || Boolean(modelData.unconfirmed))
+                : (isUnit && (Boolean(modelData.active) || (badgeLayer.selectedUnitId.length > 0 && modelData.unitId === badgeLayer.selectedUnitId)))
+            readonly property bool isTarget: isUnit && badgeLayer.targetUnitId.length > 0 && modelData.unitId === badgeLayer.targetUnitId
+            readonly property bool isNeedsWork: isUnit && ((modelData.unitId || "").length === 0 || Boolean(modelData.unconfirmed))
             readonly property real targetH: Math.max(18, Math.round(modelData.h * badgeLayer.height))
             readonly property real targetW: Math.max(row.implicitWidth + 14, Math.round(modelData.w * badgeLayer.width))
 
@@ -41,7 +42,7 @@ Item {
                         : isSelected ? badgeLayer.theme.overlaySelection
                         : isTarget ? "#36d399"
                         : isNeedsWork ? "#ff9150"
-                        : isTerrain ? modelData.border
+                        : !isUnit ? modelData.border
                         : badgeLayer.theme.badgeBorder
 
             RowLayout {

@@ -52,7 +52,7 @@ Qt 的竖排信息卡和右半环沿用[设计截图](../docs/ui-archive/unit-in
 2. 在 Registration 里添加正／负点（或使用手绘 Rectangle／Four corners），导入 A／B 军表并绑定类型，并可按需使用 Terrain 标注地形。托盘尺寸来自 PDF 推导或目录，绑定确认当前 mask 后才拟合目标托盘。
 3. 用 `Front`／`F` 登记可用托盘的初始正面。`Save`／`S` 保存一次并锁定注册，`Start video`／`Space` 初始化所选追踪器后开始播放。Reset 开启新注册。
 
-直播的 Mask 和 Geom 各有观测时间。传播先发布 mask，托盘由独立 CPU worker 用同帧图像和 mask 拟合。`Masks`／`Trays` 控制显示，后台持续更新托盘，Distance、LOS 和 Move 使用最近接纳的有效几何。
+直播的 Mask 和 Geom 各有观测时间。传播先发布 mask，托盘由独立 CPU worker 用同帧图像和 mask 拟合。Live 拟合暂时失败时，保留的虚线托盘框旁会显示对应实例 ID，当前 mask 标签仍随 mask 显示。`Masks`／`Trays` 控制显示，后台持续更新托盘，Distance、LOS 和 Move 使用最近接纳的有效几何。
 
 ## 结构
 

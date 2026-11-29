@@ -88,7 +88,7 @@ JSON 必须包含 `image_to_board` 和 `board_size`。相机、裁剪和图片�
 - `visible_fraction`：完整矩形投影到拟合输入图像后，落在画面内的面积比例，默认下限为 `TrayConfig.min_visible_fraction = 0.80`。出画边缘采样计为无支持。通过的候选保留完整四角，填充率的分子只使用实际观测到的像素。
 - local／corner／edge 综合分数为 `0.65×edge_support + 0.20×corner_support + 0.15×mask_fill`。有可靠边角的候选在精校排序中优先。纯 mask 分支分数为 `0.8×mask_fill + 0.2×mask_iou`。
 
-这些权重和门槛是**可调启发式，不是模型置信概率，也不是定位准确率**。任何分支都要求矩形填充率严格大于 `min_mask_fill`，默认 0.85。填充率达标后，局部和直角分支的平均边缘支持门槛为 0.40，单边分支为 0.20。也可以用 `corner_support ≥ 0.65` 满足边缘条件。纯 mask 仅检查填充率。接纳候选的 `acceptance` 字段记录所用条件。遮挡时以现有 mask 计算填充率。验收失败的候选作为诊断输出，应用将该单位的托盘几何标记为暂不可用，并按既有条件重试。没有达到门槛也保留最佳诊断候选，`success=false`；所有结果都设置 `needs_review=true`，供探索期人工检查。
+这些权重和门槛是**可调启发式，不是模型置信概率，也不是定位准确率**。任何分支都要求矩形填充率严格大于 `min_mask_fill`，默认 0.80。填充率达标后，局部和直角分支的平均边缘支持门槛为 0.40，单边分支为 0.20。也可以用 `corner_support ≥ 0.65` 满足边缘条件。纯 mask 仅检查填充率。接纳候选的 `acceptance` 字段记录所用条件。遮挡时以现有 mask 计算填充率。验收失败的候选作为诊断输出，应用将该单位的托盘几何标记为暂不可用，并按既有条件重试。没有达到门槛也保留最佳诊断候选，`success=false`；所有结果都设置 `needs_review=true`，供探索期人工检查。
 
 默认写入 `outputs/tray_detection/`：原始 mask、局部区域、mask 叠加、LSD 线、候选角、各级候选框、原图叠加、组合步骤图，以及 `<图名>_tray.json`。四角按矩形边循环排列，**不是**原图固定的 TL/TR/BR/BL 顺序。JSON 保留原图／工作区／标定平面坐标、分支、评分和配置。`percentage_basis` 记录局部阈值、搜索与 ROI margin 的基准，`resolved_lengths_work_px` 记录实际使用的工作像素长度；百分比尺寸实验还记录 `requested_size_pct`、`size_percentage_basis` 和换算后的 `requested_size`，其 `length_unit` 为 `pixels`。
 

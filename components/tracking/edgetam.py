@@ -466,8 +466,8 @@ class EdgeTamTracker:
             self.index, self.source_frame = index, source_frame
             self._last_frame = frame.copy()
 
-    def propagate(self, frame, *, source_frame=None):
-        """Consume one later frame with persistent memory and no lookahead."""
+    def propagate(self, frame, *, source_frame=None, tray_pixel_areas=None):
+        """Consume a later frame, optionally filtering Live memory by tray area."""
         if self.session is None:
             raise ValueError("Initialize EdgeTAM with registered masks before propagation")
         validate_frame_bgr(frame, "EdgeTAM")
@@ -478,7 +478,16 @@ class EdgeTamTracker:
             raise ValueError("EdgeTAM propagation requires a strictly later source frame")
         try:
             # Dense indices describe processed frames, including when sampling a video.
-            prediction = self._infer(frame, self.session, self.object_ids, self.index + 1, source_frame)
+            index = self.index + 1
+            prediction = self._infer(frame, self.session, self.object_ids, index, source_frame)
+            if tray_pixel_areas:
+                for obj, mask in zip(prediction["object_ids"], prediction["masks"]):
+                    expected = tray_pixel_areas.get(obj, 0)
+                    if np.isfinite(expected) and expected > 0 and not 0.85 <= np.count_nonzero(mask) / expected <= 1.35:
+                        outputs = self.session.output_dict_per_obj[self.session.obj_id_to_idx(obj)]
+                        if index not in outputs["cond_frame_outputs"]:
+                            # HF 5.18 stores both spatial features and pointers in this entry.
+                            outputs["non_cond_frame_outputs"].pop(index, None)
         except Exception:
             # An interrupted official forward may have partially updated the session.
             self.reset()

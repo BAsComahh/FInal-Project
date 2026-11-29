@@ -255,8 +255,18 @@ class TaskWorker:
         if not self.tracker_initialized:
             raise ValueError("Finish the registered-mask handoff before tracking")
         backend = self.tracker if self.tracker is not None else self.predictor
+        options = {}
+        if request.get("gate_live_memory") and self.tracker_name == "edgetam" and (context := request["tray_context"]) is not None:
+            mapping = np.asarray(context["image_to_plane"])
+            # A global tray area is valid only in the affine rectified plane.
+            if (mapping.shape == (3, 3) and np.isfinite(mapping).all() and mapping[2, 2] != 0
+                    and np.allclose(mapping[2, :2], 0, atol=1e-12)):
+                scale = abs(float(np.linalg.det(mapping[:2, :2] / mapping[2, 2])))
+                if np.isfinite(scale) and scale > 0 and context["sizes"]:
+                    options["tray_pixel_areas"] = {obj: width * depth / scale
+                                                  for obj, (width, depth) in context["sizes"].items()}
         prediction = backend.propagate(request["frame"],
-            source_frame=request["metadata"]["frame_index"])
+            source_frame=request["metadata"]["frame_index"], **options)
         candidate = request.get("recovery_candidate")
         if candidate is not None:
             if candidate.cancelled.is_set():
@@ -483,7 +493,7 @@ class TaskWorker:
     def submit(self, kind, *, frame=None, metadata=None, prompt=None, generation=0, clicks=None, prediction=None,
                tray_context=None, raw_frame=None, calibration_token=None, recovery_candidate=None, recovery_object_id=None,
                automatic_request=None, automatic_candidates=(), previous_trays=None, tray_epoch=None,
-               tray_attempts=None, tracking=None, tray_ids=None, tray_versions=None):
+               tray_attempts=None, tracking=None, tray_ids=None, tray_versions=None, gate_live_memory=False):
         if self.busy:
             raise RuntimeError("A SAM3 request is already in flight")
         self.request = {"kind": kind, "frame": frame.copy() if frame is not None else None,
@@ -495,7 +505,7 @@ class TaskWorker:
                         "recovery_candidate": recovery_candidate, "recovery_object_id": recovery_object_id,
                         "automatic_request": automatic_request, "automatic_candidates": tuple(automatic_candidates),
                         "tray_epoch": tray_epoch, "tray_attempts": tray_attempts, "tracking": tracking,
-                        "tray_ids": tray_ids, "tray_versions": tray_versions,
+                        "tray_ids": tray_ids, "tray_versions": tray_versions, "gate_live_memory": gate_live_memory,
                         "facing_references": dict(self.facing_references), "facing_excluded": tuple(self.facing_excluded),
                         "facing_fronts": deepcopy(self.facing_fronts), "facing_states": deepcopy(self.facing_states),
                         "previous_trays": deepcopy({obj: tray for obj, tray in (previous_trays or {}).items()

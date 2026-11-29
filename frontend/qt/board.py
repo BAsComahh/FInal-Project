@@ -80,10 +80,6 @@ def _empty_argb():
     return img
 
 
-def _side_for_object(state, object_id):
-    return unit_list_side(state, state.units.bindings.get(object_id))
-
-
 def unit_list_side(state, unit_id, *, default="A"):
     unit = state.units.units.get(unit_id)
     if unit is None:
@@ -393,10 +389,11 @@ def _bake_static_overlay(state, size, *, selected, masks, trays, labels=True, te
         held_ids = (set(prediction.get("tray_errors", ())) - pred_trays.keys()
                     - set(prediction.get("unavailable_ids", ())) - set(prediction.get("inactive_ids", ())))
     plane_to_image = np.linalg.inv(state.board.image_to_plane) if held_ids else None
-    items = []
+    items, retained_items = [], []
 
     for object_id, mask in zip(prediction["object_ids"], prediction["masks"]):
-        side = _side_for_object(state, object_id)
+        unit_id = bindings.get(object_id, "")
+        side = unit_list_side(state, unit_id)
         color = _object_color(object_id, side)
         is_reg_selected = state.stage == "register" and object_id == selected
 
@@ -441,17 +438,23 @@ def _bake_static_overlay(state, size, *, selected, masks, trays, labels=True, te
                 cv2.polylines(rgba, [polygon], True, (12, 20, 26, 215), max(3, round(3.8 * scale)), cv2.LINE_AA)
                 cv2.polylines(rgba, [polygon], True, (*color, 255), max(2, round(2.0 * scale)), cv2.LINE_AA)
         elif object_id in held_ids and x0 is not None:
-            tracking = state.tracking.get(bindings.get(object_id))
+            tracking = state.tracking.get(unit_id)
             last = tracking.last_accepted_position if tracking is not None else None
             if last and last["calibration_version"] == state.board.calibration_version:
                 corners = transform_points(last["corners_mm"], plane_to_image)
                 draw_dashed_poly(rgba, corners, (*color, 185), halo=(12, 20, 26, 135),
                                   thickness=max(1, round(1.6 * scale)), dash=round(9 * scale), gap=round(8 * scale))
+                if labels and unit_id:
+                    left, top = np.floor(corners.min(axis=0)).astype(int)
+                    right, bottom = np.ceil(corners.max(axis=0)).astype(int) + 1
+                    unit_box = (max(0, left), max(0, top), min(width, right), min(height, bottom))
+                    if unit_box[0] < unit_box[2] and unit_box[1] < unit_box[3]:
+                        area = (unit_box[2] - unit_box[0]) * (unit_box[3] - unit_box[1])
+                        retained_items.append((area, unit_box, unit_id, None, color, object_id, False))
 
         if labels and x0 is not None:
             unit_box = (max(0, x0), max(0, y0), min(width, x1), min(height, y1))
             area = max(1, (unit_box[2] - unit_box[0]) * (unit_box[3] - unit_box[1]))
-            unit_id = bindings.get(object_id, "")
             label = unit_badge_label(state, unit_id) if unit_id else f"Mask {object_id}"
             dot = SIDE_A_BGR[0] if side == "A" else SIDE_B_BGR[0] if side == "B" else None
             items.append((area, unit_box, label, dot, SELECTION_BGR if is_reg_selected else color, object_id, is_reg_selected))
@@ -466,19 +469,26 @@ def _bake_static_overlay(state, size, *, selected, masks, trays, labels=True, te
                     cv2.circle(occ, (px, py), pin_occ_r, 1, -1)
 
         placed = place_badges(items, occ, width, height, scale, pre_placed=pre_placed)
-        for box, entry, dist in placed:
-            _, unit_box, label, dot, border_bgr, object_id, is_active = entry
-            if dist > round(9 * scale):
-                p_lbl, p_unit = nearest_rect_points(box, unit_box)
-                cv2.line(rgba, p_lbl, p_unit, (12, 20, 26, 220), max(3, round(3.2 * scale)), cv2.LINE_AA)
-                cv2.line(rgba, p_lbl, p_unit, (*border_bgr, 245), max(1, round(1.6 * scale)), cv2.LINE_AA)
-                cv2.circle(rgba, p_unit, max(3, round(3.5 * scale)), (12, 20, 26, 240), -1, cv2.LINE_AA)
-                cv2.circle(rgba, p_unit, max(2, round(2.5 * scale)), (237, 243, 247, 255), -1, cv2.LINE_AA)
-            badges.append(badge_dict(
-                box, width, height, label, dot, border_bgr,
-                kind="unit", object_id=object_id, unit_id=bindings.get(object_id, ""),
-                active=is_active, unconfirmed=object_id in unconfirmed_ids,
-            ))
+        groups = [("unit", placed)]
+        if retained_items:
+            # Keep the current mask badges where they would otherwise be.
+            occupied = pre_placed + [box for box, _, _ in placed]
+            groups.append(("retained_tray", place_badges(retained_items, occ, width, height, scale,
+                                                        pre_placed=occupied)))
+        for kind, group in groups:
+            for box, entry, dist in group:
+                _, unit_box, label, dot, border_bgr, object_id, is_active = entry
+                if dist > round(9 * scale):
+                    p_lbl, p_unit = nearest_rect_points(box, unit_box)
+                    cv2.line(rgba, p_lbl, p_unit, (12, 20, 26, 220), max(3, round(3.2 * scale)), cv2.LINE_AA)
+                    cv2.line(rgba, p_lbl, p_unit, (*border_bgr, 245), max(1, round(1.6 * scale)), cv2.LINE_AA)
+                    cv2.circle(rgba, p_unit, max(3, round(3.5 * scale)), (12, 20, 26, 240), -1, cv2.LINE_AA)
+                    cv2.circle(rgba, p_unit, max(2, round(2.5 * scale)), (237, 243, 247, 255), -1, cv2.LINE_AA)
+                badges.append(badge_dict(
+                    box, width, height, label, dot, border_bgr,
+                    kind=kind, object_id=object_id, unit_id=bindings.get(object_id, ""),
+                    active=is_active, unconfirmed=object_id in unconfirmed_ids,
+                ))
 
     return rgba, badges
 

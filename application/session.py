@@ -336,7 +336,7 @@ class MatchSession:
             if values["metadata"]["frame_index"] <= max(self.last_submitted_frame, consumed if consumed is not None else -1):
                 return
             candidate = self.recovery.for_propagation() if self.recovery is not None else None
-            self.worker.submit("propagate", **values, recovery_candidate=candidate,
+            self.worker.submit("propagate", **values, recovery_candidate=candidate, gate_live_memory=True,
                                automatic_candidates=self.automatic_recovery.candidates())
             self.last_submitted_frame = values["metadata"]["frame_index"]
             self.next_inference_time = now + self.inference_interval
