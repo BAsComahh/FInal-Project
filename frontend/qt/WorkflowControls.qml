@@ -201,6 +201,8 @@ ColumnLayout {
                     // Replay header title & action delta (no button border)
                     RowLayout {
                         visible: controls.kind === "replay"
+                        // The navigation buttons follow this slot, not the step's text width.
+                        width: controls.width < 920 ? parent.width : 340
                         height: 32
                         spacing: 8
 
@@ -260,6 +262,9 @@ ColumnLayout {
                         Text {
                             visible: (controls.replayInfo.stepSummary || "").length > 0
                             text: controls.replayInfo.stepSummary || ""
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            elide: Text.ElideRight
                             color: controls.theme.selection
                             font.family: controls.theme.fontMono
                             font.pixelSize: controls.theme.textSm

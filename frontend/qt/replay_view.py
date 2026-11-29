@@ -13,29 +13,29 @@ from .board import (
 )
 
 
-def _step_start_corners_mm(event, scene):
+def _step_pose_corners_mm(event, scene, endpoint):
     if not isinstance(event, Mapping):
         return None
-    start = event.get("start")
+    pose = event.get(endpoint)
     end = event.get("end")
-    if not isinstance(start, Mapping) or not isinstance(end, Mapping):
+    if not isinstance(pose, Mapping) or not isinstance(end, Mapping):
         return None
     board = scene.get("calibration", {}).get("board", {})
     matrix = board.get("source_to_plane")
     corners = None
     compatible = (
         matrix is not None
-        and start.get("corners_source") is not None
-        and list(start.get("source_image_size") or ()) == list(end.get("source_image_size") or ())
-        and start.get("source", {}).get("video") == end.get("source", {}).get("video")
+        and pose.get("corners_source") is not None
+        and list(pose.get("source_image_size") or ()) == list(end.get("source_image_size") or ())
+        and pose.get("source", {}).get("video") == end.get("source", {}).get("video")
     )
     if compatible:
         try:
-            corners = transform_points(np.asarray(start["corners_source"], dtype=float), np.asarray(matrix, dtype=float))
+            corners = transform_points(np.asarray(pose["corners_source"], dtype=float), np.asarray(matrix, dtype=float))
         except (TypeError, ValueError):
             corners = None
     if corners is None:
-        corners = start.get("corners_mm")
+        corners = pose.get("corners_mm")
     try:
         arr = np.asarray(corners, dtype=float)
     except (TypeError, ValueError):
@@ -184,8 +184,14 @@ def _replay_board(state, replay, preview_size, *, trays=True, labels=True):
             cv2.line(board, p0, p1, (255, 255, 255), max(2, round(2.4 * draw_scale)), cv2.LINE_AA)
 
     # Render start ghost + motion trajectory / rotation arc for Move & Rotate steps
-    start_corners_mm = _step_start_corners_mm(event, scene) if trays else None
+    start_corners_mm = _step_pose_corners_mm(event, scene, "start") if trays else None
     if trays and event is not None and start_corners_mm is not None and end_active_poly is not None:
+        if event.get("replay_frame") is not None:
+            # The screenshot supplies the visible tray outline, while the
+            # motion cue continues to point to the confirmed event pose.
+            end_corners_mm = _step_pose_corners_mm(event, scene, "end")
+            if end_corners_mm is not None:
+                end_active_poly = np.rint(end_corners_mm * scale)
         start_poly = start_corners_mm * scale
         start_int = np.rint(start_poly).astype(np.int32)
         cv2.fillPoly(occ, [start_int + np.array([origin_x, origin_y], dtype=np.int32)], 1)

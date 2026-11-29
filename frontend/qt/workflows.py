@@ -252,7 +252,7 @@ class Workflows(QObject):
             stamp = lambda value: "unknown" if value is None else f"{value:.2f}s"
             observed_time = stamp(obs.get("observation_timestamp_seconds"))
             recorded_time = stamp(obs.get("timestamp_seconds"))
-            calib_ver = f"v{obs['calibration_version']}"
+            calib_ver = f"v{scene['calibration']['version']}"
             dims = scene["board_size_mm"]
             dimensions = f"{dims[0]:g} × {dims[1]:g} mm"
             bg_note = scene.get("background_note", "")

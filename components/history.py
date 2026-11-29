@@ -9,7 +9,7 @@ from pathlib import Path
 import sqlite3
 from time import monotonic
 
-from components.replay_frames import save_replay_frame
+from components.replay_frames import event_frame_key, save_replay_frame
 
 
 SCHEMA_VERSION = 2
@@ -17,8 +17,8 @@ SCHEMA_VERSION = 2
 
 def _step_frame_keys(entry):
     keys = {(entry["calibration_version"], entry["sequence"])} if entry.get("kind") == "registration" else set()
-    keys.update((event["calibration_version"], event["end"]["sequence"])
-                for event in entry.get("motion_events", []) if event["status"] == "completed")
+    keys.update(key for event in entry.get("motion_events", []) if event["status"] == "completed"
+                if (key := event_frame_key(event)) is not None)
     return keys
 
 
@@ -73,12 +73,12 @@ class HistoryStore:
     def _capture_frames(self, entry, frame):
         capture = _step_frame_keys(entry) if entry.get("kind") == "registration" else set()
         for event in entry.get("motion_events", []):
-            key = event["calibration_version"], event["end"]["sequence"]
-            if event["status"] == "ongoing":
+            key = event_frame_key(event)
+            if event["status"] == "ongoing" and key is not None:
                 self._active_frames[event["event_id"]] = key
             else:
                 self._active_frames.pop(event["event_id"], None)
-            if event["status"] in ("ongoing", "completed") and key[1] == entry["sequence"]:
+            if key is not None and event["status"] in ("ongoing", "completed") and key[1] == entry["sequence"]:
                 capture.add(key)
         if frame is not None:
             for key in capture - self._frames.keys():
@@ -206,7 +206,8 @@ class HistoryStore:
                             updated_sequence=excluded.updated_sequence, payload=excluded.payload
                         WHERE excluded.updated_sequence >= motion_events.updated_sequence""",
                         [(event["event_id"], event["unit_id"], event["kind"], event["start"]["timestamp_seconds"],
-                          event["end"]["timestamp_seconds"], event["updated_sequence"], _json(event))
+                          event.get("settled_since_seconds", event["end"]["timestamp_seconds"]),
+                          event["updated_sequence"], _json(event))
                          for event in entry.get("motion_events", [])])
         except sqlite3.Error:
             self._close_writer()

@@ -18,8 +18,8 @@ import numpy as np
 
 from components.image_io import load_image
 from components.homography import transform_points
-from components.motion_history import MotionRecorder, SOURCE_COORDINATE_BASIS
-from components.replay_frames import replay_frame_path
+from components.motion_history import LegacyMotionRecorder, SOURCE_COORDINATE_BASIS
+from components.replay_frames import event_frame_key, replay_frame_path
 
 
 class ReplayError(ValueError):
@@ -159,7 +159,8 @@ def _event_key(event, cutoff):
     sequence = _integer(endpoint.get("sequence"), "Event endpoint sequence")
     if sequence > cutoff:
         raise ReplayError(f"Completed event {event['event_id']} ends beyond the captured history")
-    stamp = _seconds(endpoint.get("timestamp_seconds"), "Event endpoint time")
+    _seconds(endpoint.get("timestamp_seconds"), "Event endpoint time")
+    stamp = _seconds(event.get("settled_since_seconds", endpoint["timestamp_seconds"]), "Event end time")
     if event.get("confirmed_sequence", event["updated_sequence"]) > cutoff:
         raise ReplayError(f"Completed event {event['event_id']} was confirmed beyond the captured history")
     if sequence > event["updated_sequence"]:
@@ -183,14 +184,18 @@ def _calibration_map(records):
     return result
 
 
-def _scene(index, step, observation):
-    sequence = step["end_sequence"]
+def _scene(index, step, observation, *, selected_frame=False):
+    sequence = step["event"]["replay_frame"]["sequence"] if selected_frame else step["end_sequence"]
     if observation.get("sequence") != sequence or sequence > index.cutoff_sequence:
         raise ReplayError(f"Replay observation {sequence} does not match the selected endpoint")
     version = _integer(observation.get("calibration_version"), "Observation calibration version", 0)
     event = step["event"]
-    if event is not None and (event["calibration_version"] != version
-                             or event["end"].get("calibration_version", version) != version):
+    if selected_frame:
+        selected = event["replay_frame"]
+        if selected["calibration_version"] != version or selected["source"] != observation["observation_source"]:
+            raise ReplayError("Replay screenshot provenance disagrees with its observation")
+    elif event is not None and (event["calibration_version"] != version
+                               or event["end"].get("calibration_version", version) != version):
         raise ReplayError(f"Event {event['event_id']} and endpoint calibration disagree")
     calibration = index._calibrations.get(version)
     if calibration is None:
@@ -261,7 +266,7 @@ def _rebuild_motion(records, original_events, calibrations, metadata):
         raise ReplayError("Cannot reconstruct history with mixed settle times")
     if settle and "settle_seconds" not in parameters:
         parameters["settle_seconds"] = settle.pop()
-    recorder = MotionRecorder(**parameters)
+    recorder = LegacyMotionRecorder(**parameters)
     interruptions = {event["updated_sequence"]: event.get("interruption_reason", "recording_interrupted")
                      for event in original_events.values() if event.get("status") == "interrupted"}
     events = {}
@@ -311,9 +316,9 @@ def _source_background(observation, calibration):
 def read_replay_index(inputs):
     """Background read of completed events at a fixed owner-thread high water mark.
 
-    Step 0 is observation 1 (initial registration). Each later step references
-    its event's whole-board end.sequence, never its confirmation record. Ordering
-    is geometry end time, Move before Rotate, end sequence, numeric event ID.
+    Step 0 is observation 1. Later steps keep the endpoint and may choose a
+    separate frame within settling. Ordering is motion end time, Move before
+    Rotate, end sequence, numeric event ID.
     Ongoing/interrupted events are excluded. Equal endpoints remain distinct.
     """
     try:
@@ -402,54 +407,75 @@ def _read_index(inputs):
     for event in completed:
         steps.append({"index": len(steps), "event_id": event["event_id"], "unit_id": event["unit_id"],
                       "kind": event["kind"], "label": "Move" if event["kind"] == "translation" else "Rotate",
-                      "end_timestamp_seconds": event["end"]["timestamp_seconds"],
+                      "end_timestamp_seconds": event.get("settled_since_seconds", event["end"]["timestamp_seconds"]),
                       "end_sequence": event["end"]["sequence"], "event": event})
     endpoints = {step["end_sequence"] for step in steps}
+    frame_keys = {key for event in completed if (key := event_frame_key(event)) is not None}
+    frame_keys.add((initial["calibration_version"], 1))
+    endpoints.update(sequence for _, sequence in frame_keys)
     retained = {sequence: entry for sequence, entry in memory.items() if sequence in endpoints}
     retained[1] = initial
-    frame_keys = {(step["event"]["calibration_version"], step["end_sequence"])
-                  for step in steps if step["event"] is not None}
-    frame_keys.add((initial["calibration_version"], 1))
     frames = {key: image for key, image in inputs.frames.items() if key in frame_keys}
     index = ReplayIndex(path, cutoff, schema_version, steps, retained, metadata, calibrations, frames)
     _scene(index, steps[0], initial)
     return index
 
 
-def read_replay_scene(index, step_index):
-    """Lazily load one endpoint; return detached H02 data and its exact calibration.
+def _read_observation(index, sequence):
+    if sequence in index._memory:
+        return index._memory[sequence]
+    if index.path is None:
+        raise ReplayError(f"No disk history for replay observation {sequence}")
+    with _database(index.path) as (connection, _):
+        return _disk_record(connection, sequence, index._memory[1]["units"])
 
-    The original observation distinguishes acceptance/manual time from geometric
-    observation time. Unit IDs, attributes, statuses and corners are preserved;
-    no interpolation or geometry synthesis is performed.
-    """
+
+def _read_background(index, key, observation, calibration, *, use_source=False):
+    frame = index._frames.get(key)
+    if frame is None and index.path is not None:
+        try:
+            frame = load_image(replay_frame_path(index.path, key))
+        except (OSError, ValueError, cv2.error):
+            pass
+    if frame is None and use_source:
+        try:
+            frame = _source_background(observation, calibration)
+        except (OSError, ValueError, KeyError, TypeError, cv2.error):
+            pass
+    return frame
+
+
+def read_replay_scene(index, step_index):
+    """Load the endpoint and, when possible, the exact board shown by its screenshot."""
     try:
         _integer(step_index, "Replay step index", 0)
         if step_index >= len(index):
             raise ReplayError(f"Replay step {step_index} is outside 0..{len(index) - 1}")
         step = index._steps[step_index]
         sequence = step["end_sequence"]
-        if sequence in index._memory:
-            observation = index._memory[sequence]
-        else:
-            if index.path is None:
-                raise ReplayError(f"No disk history for replay observation {sequence}")
-            with _database(index.path) as (connection, _):
-                observation = _disk_record(connection, sequence, index._memory[1]["units"])
+        observation = _read_observation(index, sequence)
         scene = _scene(index, step, observation)
-        key = observation["calibration_version"], sequence
-        scene["background"] = index._frames.get(key)
-        if scene["background"] is None:
+        event = step["event"] or {}
+        reference = event.get("replay_frame")
+        if reference is not None:
             try:
-                scene["background"] = load_image(replay_frame_path(index.path, key)) if index.path is not None else None
-            except (OSError, ValueError, cv2.error):
-                scene["background"] = None
-        if scene["background"] is None:
-            if step.get("event") is not None and step["event"].get("reconstructed_from_source"):
-                try:
-                    scene["background"] = _source_background(observation, scene["calibration"])
-                except (OSError, ValueError, KeyError, TypeError, cv2.error):
-                    scene["background"] = None
+                key = event_frame_key(event)
+                if not event["start"]["sequence"] <= key[1] <= event["confirmed_sequence"]:
+                    raise ReplayError("Replay screenshot is outside its event history")
+                selected = _read_observation(index, key[1])
+                captured = _scene(index, step, selected, selected_frame=True)
+                frame = _read_background(index, key, selected, captured["calibration"], use_source=True)
+                if frame is not None:
+                    captured.update(observation=observation, background=frame,
+                                    background_source=selected["observation_source"])
+                    return captured
+            except (ReplayError, OSError, sqlite3.Error, KeyError, TypeError, ValueError):
+                pass
+        key = observation["calibration_version"], sequence
+        scene["background"] = _read_background(index, key, observation, scene["calibration"],
+            use_source=("replay_frame" in event or event.get("reconstructed_from_source", False)))
+        if scene["background"] is not None:
+            scene["background_source"] = observation["observation_source"]
         if scene["background"] is None:
             scene["background_note"] = "Step image unavailable."
         return scene

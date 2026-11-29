@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from dataclasses import dataclass, field
+from functools import cache
 from math import floor
 from pathlib import Path
 
@@ -9,6 +10,7 @@ import numpy as np
 from components.homography import transform_points
 
 from components.history import HistoryStore
+from components.replay_frames import replay_frame_score
 from components.motion_history import MotionRecorder, SOURCE_COORDINATE_BASIS
 from components.registration.units import UnitRoster
 from components.registration.rule_state import RuleState
@@ -153,7 +155,9 @@ class GameData:
             "spatial_coordinate_basis": SOURCE_COORDINATE_BASIS,
             "motion_parameters": {"position_tolerance_mm": self.motion_recorder.position_tolerance_mm,
                                   "rotation_tolerance_deg": self.motion_recorder.rotation_tolerance_deg,
-                                  "settle_seconds": self.motion_recorder.settle_seconds},
+                                  "settle_seconds": self.motion_recorder.settle_seconds,
+                                  "position_settle_mm": self.motion_recorder.position_settle_mm,
+                                  "rotation_settle_deg": self.motion_recorder.rotation_settle_deg},
         })
         self._history_sequence = 0
         self._history_latest_time = 0.0
@@ -282,13 +286,31 @@ class GameData:
         self._history_sequence += 1
         entry["sequence"] = self._history_sequence
         if self.motion_recorder is not None:
+            # Direct tray results carry their own mask and frame. Otherwise
+            # the newest masks may be newer than the current geometry.
+            mask_metadata = metadata if observation is not None else current.prediction_metadata
+            aligned = (frame is not None and mask_metadata["frame_index"] == metadata["frame_index"]
+                       and mask_metadata.get("calibration_version") == metadata.get("calibration_version"))
+            masks = dict(zip(prediction.get("object_ids", ()), prediction.get("masks", ()))) if aligned else {}
+            objects = {unit_id: obj for obj, unit_id in self.units.bindings.items()}
+
+            @cache
+            def frame_score(unit_id):
+                obj = objects[unit_id]
+                tray = prediction.get("trays", {}).get(obj)
+                if (obj in masks and tray is not None and tray.get("observation_frame_index") == metadata["frame_index"]
+                        and tray.get("corners_image") is not None):
+                    return replay_frame_score(masks[obj], tray["corners_image"], frame.shape[:2])
+                return None
+
             events = []
             for unit_id in interruptions:
                 events.extend(self.motion_recorder.interrupt_unit(unit_id, entry, "mask_missing"))
             if recovery is not None:
                 events.extend(self.motion_recorder.interrupt_unit(recovery["unit_id"], entry, kind))
             events.extend(self.motion_recorder.interrupt_all(entry, interruption) if interruption is not None
-                          else self.motion_recorder.observe(entry, source_to_plane=self.board.source_to_plane))
+                          else self.motion_recorder.observe(entry, source_to_plane=self.board.source_to_plane,
+                                                            frame_score=frame_score))
             entry["motion_events"] = events
             entry["motion_event_ids"] = [event["event_id"] for event in events]
             self.global_history.update({event["event_id"]: event for event in events})

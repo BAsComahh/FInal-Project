@@ -30,7 +30,9 @@ class MatchSession:
         self.data.rules.track_facing = config.FACING_TRACKING_ENABLED
         self.data.motion_recorder = MotionRecorder(position_tolerance_mm=config.MOTION_POSITION_TOLERANCE_MM,
                                                    rotation_tolerance_deg=config.MOTION_ROTATION_TOLERANCE_DEG,
-                                                   settle_seconds=config.MOTION_SETTLE_SECONDS)
+                                                   settle_seconds=config.MOTION_SETTLE_SECONDS,
+                                                   position_settle_mm=config.MOTION_POSITION_SETTLE_MM,
+                                                   rotation_settle_deg=config.MOTION_ROTATION_SETTLE_DEG)
         self.output_dir = Path(output_dir) if output_dir is not None else config.DEFAULT_OUTPUT_DIR
         self._fault_file = open_fault_log(self.output_dir)
         self.worker = TaskWorker(model_id, device, profile=profile, tray_search=tray_search,

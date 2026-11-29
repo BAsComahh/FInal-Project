@@ -11,9 +11,12 @@ SOURCE_COORDINATE_BASIS = "source_image_pixels"
 
 
 class MotionRecorder:
-    def __init__(self, *, position_tolerance_mm=10.0, rotation_tolerance_deg=10.0, settle_seconds=5.0):
+    def __init__(self, *, position_tolerance_mm=10.0, rotation_tolerance_deg=10.0, settle_seconds=5.0,
+                 position_settle_mm=4.0, rotation_settle_deg=4.0):
         for name, value in (("position tolerance", position_tolerance_mm),
-                            ("rotation tolerance", rotation_tolerance_deg), ("settle time", settle_seconds)):
+                            ("rotation tolerance", rotation_tolerance_deg), ("settle time", settle_seconds),
+                            ("position settle tolerance", position_settle_mm),
+                            ("rotation settle tolerance", rotation_settle_deg)):
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(value) or value <= 0:
                 raise ValueError(f"Motion {name} must be finite and positive")
         if rotation_tolerance_deg >= 45:
@@ -21,6 +24,8 @@ class MotionRecorder:
         self.position_tolerance_mm = float(position_tolerance_mm)
         self.rotation_tolerance_deg = float(rotation_tolerance_deg)
         self.settle_seconds = float(settle_seconds)
+        self.position_settle_mm = float(position_settle_mm)
+        self.rotation_settle_deg = float(rotation_settle_deg)
         self.reset()
 
     def reset(self):
@@ -110,41 +115,96 @@ class MotionRecorder:
         else:
             event["rotation_deg_estimate"] = end["unwrapped_axis_deg"] - start["unwrapped_axis_deg"]
 
-    def _advance(self, unit_id, kind, channel, previous, pose, entry):
-        anchor = channel["anchor"]
+    def _window_values(self, kind, samples, current):
         if kind == "translation":
-            change = hypot(*(b - a for a, b in zip(self._center_in_frame(anchor, pose), pose["center_mm"])))
-            tolerance = self.position_tolerance_mm
-        else:
-            change = abs(pose["unwrapped_axis_deg"] - anchor["unwrapped_axis_deg"])
-            tolerance = self.rotation_tolerance_deg
-        event = channel["event"]
-        if change > tolerance + _EPSILON:
-            if event is None:
-                self._next_id += 1
-                event = {"event_id": f"E{self._next_id}", "unit_id": unit_id, "kind": kind,
-                         "status": "ongoing", "calibration_version": pose["calibration_version"],
-                         "start": deepcopy(previous), "end": deepcopy(pose),
-                         "detected_source": deepcopy(pose["source"]), "confirmed_source": None,
-                         "settle_seconds": self.settle_seconds, "tolerance": tolerance,
-                         "estimated": True, "start_estimate": "previous_valid_observation"}
-                if self._compatible(previous, pose):
-                    event["coordinate_basis"] = SOURCE_COORDINATE_BASIS
-                if kind == "rotation":
-                    event.update(orientation_basis="unoriented_tray_axis", axis_period_deg=pose["axis_period_deg"])
-                channel["event"] = event
-            event["end"] = deepcopy(pose)
-            channel["anchor"] = pose
-        elif event is not None and pose["timestamp_seconds"] - anchor["timestamp_seconds"] + _EPSILON >= self.settle_seconds:
-            event["end"] = deepcopy(anchor)
-            event.update(status="completed", confirmed_source=deepcopy(pose["source"]),
-                         confirmed_sequence=entry["sequence"])
-            channel["event"] = None
-            channel["anchor"] = pose
-        if event is not None:
-            self._touch(event, entry)
-            return deepcopy(event)
-        return None
+            return np.asarray([self._center_in_frame(sample, current)
+                               if sample["calibration_version"] != current["calibration_version"]
+                               else sample["center_mm"] for sample in samples])
+        period = current["axis_period_deg"]
+        angle = current["axis_deg"]
+        values = []
+        for sample in samples:
+            delta = sample["unwrapped_axis_deg"] - current["unwrapped_axis_deg"]
+            if sample["calibration_version"] != current["calibration_version"]:
+                # Project onto the same metric plane, keeping the equivalent
+                # branch closest to the observed (already unwrapped) motion.
+                projected = self._axis_in_frame(sample, current) - angle
+                delta += (projected - delta + period / 2) % period - period / 2
+            values.append([delta])
+        return np.asarray(values)
+
+    def _advance(self, unit_id, kind, channel, previous, pose, entry, frame_score):
+        anchor, event = channel["anchor"], channel["event"]
+        translation = kind == "translation"
+        if event is None:
+            tolerance = self.position_tolerance_mm if translation else self.rotation_tolerance_deg
+            anchor_delta = (np.asarray(pose["center_mm"]) - self._center_in_frame(anchor, pose)
+                            if translation else pose["unwrapped_axis_deg"] - anchor["unwrapped_axis_deg"])
+            if np.linalg.norm(anchor_delta) <= tolerance + _EPSILON:
+                channel.pop("candidate", None)
+                return None
+            candidate = channel.get("candidate")
+            channel["candidate"] = pose
+            if candidate is None:
+                return None
+            candidate_delta = (np.asarray(self._center_in_frame(candidate, pose)) - self._center_in_frame(anchor, pose)
+                               if translation else candidate["unwrapped_axis_deg"] - anchor["unwrapped_axis_deg"])
+            if np.dot(anchor_delta, candidate_delta) <= 0:
+                return None
+            del channel["candidate"]
+            self._next_id += 1
+            event = {"event_id": f"E{self._next_id}", "unit_id": unit_id, "kind": kind,
+                     "status": "ongoing", "start": deepcopy(anchor), "end": deepcopy(pose),
+                     "detected_source": deepcopy(candidate["source"]), "confirmed_source": None,
+                     "settle_seconds": self.settle_seconds, "tolerance": tolerance,
+                     "estimated": True, "start_estimate": "confirmed_anchor", "replay_frame": None}
+            if self._compatible(anchor, pose):
+                event["coordinate_basis"] = SOURCE_COORDINATE_BASIS
+            if not translation:
+                event.update(orientation_basis="unoriented_tray_axis", axis_period_deg=pose["axis_period_deg"])
+            channel.update(event=event, window=[], frame_score=None)
+
+        window = channel["window"]
+        tolerance = self.position_settle_mm if translation else self.rotation_settle_deg
+        current = np.asarray(pose["center_mm"] if translation else [0.0])
+        samples = self._window_values(kind, window, pose)
+        drifting = window and np.any(np.linalg.norm(samples - current, axis=1) > tolerance + _EPSILON)
+        if window and not drifting and previous["calibration_version"] != pose["calibration_version"]:
+            # Changing the mapping can spread earlier samples even when the
+            # new sample sits between them. Recheck the existing pairs once.
+            drifting = np.any(np.linalg.norm(samples[:, None] - samples, axis=2) > tolerance + _EPSILON)
+        if drifting:
+            window.clear()
+            channel["frame_score"] = event["replay_frame"] = None
+        window.append(pose)
+
+        score = frame_score(unit_id) if frame_score is not None else None
+        if score is not None and (channel["frame_score"] is None or score > channel["frame_score"]):
+            channel["frame_score"] = score
+            event["replay_frame"] = {key: deepcopy(pose[key]) for key in ("sequence", "calibration_version", "source")}
+
+        end = pose
+        settled_since = window[0]["timestamp_seconds"]
+        settled = pose["timestamp_seconds"] - settled_since + _EPSILON >= self.settle_seconds
+        if settled:
+            values = self._window_values(kind, window, pose)
+            median = np.median(values, axis=0)
+            nearest = int(np.argmin(np.linalg.norm(values - median, axis=1)))
+            end = window[nearest]
+        event["end"] = deepcopy(end)
+        self._touch(event, entry)
+        if settled:
+            change = event["net_displacement_mm"] if translation else abs(event["rotation_deg_estimate"])
+            if change > event["tolerance"] + _EPSILON:
+                event.update(status="completed", confirmed_source=deepcopy(pose["source"]),
+                             confirmed_sequence=entry["sequence"], settled_since_seconds=settled_since)
+                anchor = end
+            else:
+                event.update(status="interrupted", interruption_reason="below_motion_threshold",
+                             interrupted_source=deepcopy(entry["source"]), replay_frame=None)
+            channel.clear()
+            channel.update(event=None, anchor=anchor)
+        return deepcopy(event)
 
     def _interrupt(self, unit_id, entry, reason, *, rotation_only=False):
         state = self._units.get(unit_id) if rotation_only else self._units.pop(unit_id, None)
@@ -171,7 +231,7 @@ class MotionRecorder:
         self._seen.pop(unit_id, None)
         return updates
 
-    def observe(self, entry, *, source_to_plane=None):
+    def observe(self, entry, *, source_to_plane=None, frame_score=None):
         if entry["kind"] not in ("registration", "observation", "recalibration", "manual_recovery", "reviewed_recovery", "automatic_recovery"):
             return []
         stamp, frame = entry["observation_timestamp_seconds"], entry["observation_frame_index"]
@@ -243,8 +303,48 @@ class MotionRecorder:
                 delta = (pose["axis_deg"] - self._axis_in_frame(previous, pose) + period / 2) % period - period / 2
                 pose["unwrapped_axis_deg"] = previous["unwrapped_axis_deg"] + delta
             for kind in ("translation", "rotation"):
-                event = self._advance(unit_id, kind, state[kind], previous, pose, entry)
+                event = self._advance(unit_id, kind, state[kind], previous, pose, entry, frame_score)
                 if event is not None:
                     updates.append(event)
             state["previous"] = pose
         return updates
+
+
+class LegacyMotionRecorder(MotionRecorder):
+    """Rebuild pre-existing archives without changing their segmentation."""
+
+    def _advance(self, unit_id, kind, channel, previous, pose, entry, frame_score):
+        anchor = channel["anchor"]
+        if kind == "translation":
+            change = hypot(*(b - a for a, b in zip(self._center_in_frame(anchor, pose), pose["center_mm"])))
+            tolerance = self.position_tolerance_mm
+        else:
+            change = abs(pose["unwrapped_axis_deg"] - anchor["unwrapped_axis_deg"])
+            tolerance = self.rotation_tolerance_deg
+        event = channel["event"]
+        if change > tolerance + _EPSILON:
+            if event is None:
+                self._next_id += 1
+                event = {"event_id": f"E{self._next_id}", "unit_id": unit_id, "kind": kind,
+                         "status": "ongoing", "calibration_version": pose["calibration_version"],
+                         "start": deepcopy(previous), "end": deepcopy(pose),
+                         "detected_source": deepcopy(pose["source"]), "confirmed_source": None,
+                         "settle_seconds": self.settle_seconds, "tolerance": tolerance,
+                         "estimated": True, "start_estimate": "previous_valid_observation"}
+                if self._compatible(previous, pose):
+                    event["coordinate_basis"] = SOURCE_COORDINATE_BASIS
+                if kind == "rotation":
+                    event.update(orientation_basis="unoriented_tray_axis", axis_period_deg=pose["axis_period_deg"])
+                channel["event"] = event
+            event["end"] = deepcopy(pose)
+            channel["anchor"] = pose
+        elif event is not None and pose["timestamp_seconds"] - anchor["timestamp_seconds"] + _EPSILON >= self.settle_seconds:
+            event["end"] = deepcopy(anchor)
+            event.update(status="completed", confirmed_source=deepcopy(pose["source"]),
+                         confirmed_sequence=entry["sequence"])
+            channel["event"] = None
+            channel["anchor"] = pose
+        if event is not None:
+            self._touch(event, entry)
+            return deepcopy(event)
+        return None
