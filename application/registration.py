@@ -47,14 +47,16 @@ class Registration:
         return sorted(ids)
 
     @command
-    def load_archive(self, path):
+    def load_archive(self, path, *, source_proof=None):
         """Reuse a completed registration as a new, locked test session."""
         from .registration_archive import read_archive
 
         session = self._session
         if session.closed or self.registration_locked or session.playback_started:
             raise ValueError("Reset the match before loading a registration")
-        draft = read_archive(path, session.source.path)
+        if source_proof is not None and not session.offline_sampling:
+            raise ValueError("Registration decoder tolerance is available only during an offline batch")
+        draft = read_archive(path, session.source.path, source_proof=source_proof)
         try:
             if session.output_dir.resolve().is_relative_to(draft["root"]):
                 raise ValueError("Choose an output directory outside the source registration archive")

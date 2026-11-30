@@ -5,6 +5,7 @@ import QtQuick.Layouts
 Item {
     id: hud
     required property var viewData
+    property bool offline: false
     property rect imageRect: Qt.rect(0, 0, width, height)
     readonly property Theme theme: Theme {}
     visible: viewData.selected
@@ -242,7 +243,7 @@ Item {
                 Button {
                     id: quickEdit
                     objectName: "hudInfoButton"
-                    visible: typeof flow !== "undefined"
+                    visible: !hud.offline && typeof flow !== "undefined"
                     implicitWidth: editLabel.implicitWidth + 14
                     implicitHeight: 23
                     onClicked: flow.open("profile")
@@ -362,7 +363,7 @@ Item {
                 required property int index
                 readonly property real rad: modelData.angle * Math.PI / 180
                 readonly property bool isCorrect: modelData.tool === "correct"
-                visible: hud.viewData.tool === "select"
+                visible: hud.viewData.tool === "select" && (!hud.offline || modelData.tool === "distance")
                 width: isCorrect ? 94 : 114
                 height: isCorrect ? 32 : 38
                 x: hud.arcCx + hud.arcRx * Math.cos(rad) - width / 2

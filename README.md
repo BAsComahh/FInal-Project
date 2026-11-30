@@ -86,6 +86,17 @@ python -m frontend.qt inputs/Ja5-2RIOBXU_full.mp4 --registration outputs/sam3_re
 
 ---
 
+### Offline results
+
+Reuse a completed registration and its matching video. Write to a new directory, then open the result with the original Qt console:
+
+```bash
+python -m application.offline inputs/match.mp4 --registration outputs/registration/frame_example --output-dir outputs/offline_300 --seconds 300
+python -m frontend.qt inputs/match.mp4 --offline outputs/offline_300
+```
+
+The batch saves the registration seed and up to 300 later observations. Copy the entire result directory and the matching video to review it on another machine. The Qt timeline reads those observations without running models. [Offline format and timing](application/README.md#offline-results).
+
 ## 中文
 
 ### 项目简介

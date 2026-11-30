@@ -1,7 +1,9 @@
 """Read and validate a completed registration without modifying the live match."""
 from copy import deepcopy
+import hashlib
 import json
 from pathlib import Path
+import re
 
 import cv2
 import numpy as np
@@ -41,7 +43,44 @@ def _matrix(value):
     return matrix
 
 
-def read_archive(path, video):
+def _verify_archive_frame(source, index, raw, frame, aligned, source_proof):
+    if source_proof is None:
+        if not np.array_equal(frame, aligned):
+            raise ValueError("Archive frame does not match this video at the saved frame number")
+        return None
+
+    expected_frame, expected_sha256 = source_proof
+    if type(expected_frame) is not int or expected_frame != index:
+        raise ValueError(f"Trusted registration frame does not match saved frame {index}")
+    if not isinstance(expected_sha256, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", expected_sha256):
+        raise ValueError("Trusted registration video SHA-256 must be 64 hex digits")
+    with source.path.open("rb") as file:
+        actual_sha256 = hashlib.file_digest(file, "sha256").hexdigest()
+    if actual_sha256 != expected_sha256.lower():
+        raise ValueError("Video SHA-256 does not match the trusted registration source")
+
+    # A second decoder seeks earlier and advances sequentially. Check exact
+    # raw pixels before the warp while still using VideoSource's cursor checks.
+    probe = VideoSource(source.path)
+    try:
+        probe.read_frame(max(0, index - max(1, int(probe.fps))))
+        if not np.array_equal(raw, probe.read_frame(index)):
+            raise ValueError(f"Cannot verify registration frame {index}: seek and sequential decode disagree")
+    finally:
+        probe.close()
+
+    difference = cv2.absdiff(frame, aligned)
+    maximum = int(difference.max())
+    over_two = np.count_nonzero(difference > 2) / difference.size
+    over_three = np.count_nonzero(difference > 3) / difference.size
+    if maximum > 32 or over_two > 0.01 or over_three > 0.005:
+        raise ValueError(f"Archive frame {index} exceeds the offline decoder tolerance "
+                         f"(max {maximum}/255, >2: {over_two:.3%}, >3: {over_three:.3%})")
+    return {"frame_index": index, "video_sha256": actual_sha256,
+            "max_channel_difference": maximum, "fraction_over_2": over_two, "fraction_over_3": over_three}
+
+
+def read_archive(path, video, *, source_proof=None):
     """Return a detached initial observation and an already-positioned video source."""
     path = Path(path).expanduser().resolve()
     root = path.parent if path.is_file() and path.name == "prompts.json" else path
@@ -108,8 +147,9 @@ def read_archive(path, video):
         if list(raw.shape[1::-1]) != metadata["source_image_size"]:
             raise ValueError("Archive source dimensions do not match this video")
         aligned = cv2.warpPerspective(raw, matrix, tuple(output_size))
-        if not np.array_equal(frame, aligned):
-            raise ValueError("Archive frame does not match this video at the saved frame number")
+        verification = _verify_archive_frame(source, index, raw, frame, aligned, source_proof)
+        if verification is not None:
+            metadata["registration_source_verification"] = verification
         board = BoardData(calibration_version=int(metadata.get("calibration_version", 1)),
             source_size=raw.shape[1::-1], board_size_mm=tuple(size), source_to_plane=plane @ matrix,
             image_to_plane=plane, homography=homography, table_boundary=deepcopy(metadata.get("table_boundary")))

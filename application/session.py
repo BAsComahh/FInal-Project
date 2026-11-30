@@ -20,13 +20,16 @@ from .tray_worker import TrayWorker
 class MatchSession:
     def __init__(self, video, data, *, sample, model_id="facebook/sam3", device=None, start=0, seconds=None,
                  inference_fps=config.DEFAULT_INFERENCE_FPS, output_dir=None,
-                 profile=False, tray_search=config.DEFAULT_TRAY_SEARCH, tracker=config.DEFAULT_TRACKER, tracker_model=None, tracker_cache=None):
+                 profile=False, tray_search=config.DEFAULT_TRAY_SEARCH, tracker=config.DEFAULT_TRACKER, tracker_model=None, tracker_cache=None,
+                 offline_sampling=False):
         if seconds is not None and (seconds <= 0 or not np.isfinite(seconds)):
             raise ValueError("seconds must be positive")
         if inference_fps is not None and (inference_fps <= 0 or not np.isfinite(inference_fps)):
             raise ValueError("inference-fps must be positive")
         self.disappearance_seconds = validate_disappearance_seconds(config.TRACKING_DISAPPEARANCE_SECONDS)
         self.data = data
+        self.offline_sampling = offline_sampling
+        self._offline_pending_frame = False
         self.data.rules.track_facing = config.FACING_TRACKING_ENABLED
         self.data.motion_recorder = MotionRecorder(position_tolerance_mm=config.MOTION_POSITION_TOLERANCE_MM,
                                                    rotation_tolerance_deg=config.MOTION_ROTATION_TOLERANCE_DEG,
@@ -268,8 +271,19 @@ class MatchSession:
         if not self.data.rules.track_facing:
             self.data.rules.fronts.clear()
         self._geometry_visible = self._visible_geometry_ids()
-        self.resume_source(now)
+        if not self.offline_sampling:
+            self.resume_source(now)
         self.pending_play = False
+
+    def request_offline_frame(self, index):
+        if (not self.offline_sampling or not self.worker.tracker_initialized or self.closed or self.model_failed
+                or self.worker.busy or self.trays.busy or self._offline_pending_frame):
+            raise RuntimeError("Finish the current offline sample before advancing")
+        if not self.source.frame_index < index <= self.end_index:
+            raise ValueError("Offline samples must advance to a valid, later source frame")
+        self.data.current.frame = self._warp_frame(self.source.read_frame(index))
+        self._offline_pending_frame = True
+        self.schedule()
 
     def resume_source(self, now=None):
         self.play_start = perf_counter() if now is None else now
@@ -330,8 +344,8 @@ class MatchSession:
         elif not calibration.active and (request := self.automatic_recovery.take_request()) is not None:
             kind, values = request
             self.worker.submit(kind, **values, previous_trays=self.trays.attempts)
-        elif (self.playing and self.data.current.prediction is not None and not self.model_failed and not registration.updating_points
-              and now >= self.next_inference_time):
+        elif ((self._offline_pending_frame or (self.playing and now >= self.next_inference_time))
+              and self.data.current.prediction is not None and not self.model_failed and not registration.updating_points):
             values = self.source_sample()
             backend = self.worker.tracker if self.worker.tracker is not None else self.worker.predictor
             consumed = backend.source_frame
@@ -340,6 +354,7 @@ class MatchSession:
             candidate = self.recovery.for_propagation() if self.recovery is not None else None
             self.worker.submit("propagate", **values, recovery_candidate=candidate, gate_live_memory=True,
                                automatic_candidates=self.automatic_recovery.candidates())
+            self._offline_pending_frame = False
             self.last_submitted_frame = values["metadata"]["frame_index"]
             self.next_inference_time = now + self.inference_interval
         elif not self.model_failed and self.recovery is not None and not self.playing:

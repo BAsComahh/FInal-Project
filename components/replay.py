@@ -35,6 +35,7 @@ class ReplayInputs:
     metadata: dict = field(default_factory=dict)
     calibrations: tuple = ()
     frames: dict = field(default_factory=dict)
+    video: Path | None = None
 
 
 class ReplayIndex:
@@ -44,7 +45,8 @@ class ReplayIndex:
     by sequence, so later endpoint reads retain this index's captured boundary.
     """
 
-    def __init__(self, path, cutoff_sequence, schema_version, steps, memory, metadata, calibrations, frames=None):
+    def __init__(self, path, cutoff_sequence, schema_version, steps, memory, metadata, calibrations, frames=None, video=None):
+        self.video = video
         self.path = path
         self.cutoff_sequence = cutoff_sequence
         self.schema_version = schema_version
@@ -104,10 +106,12 @@ def _mapping(payload, name):
 
 
 @contextmanager
-def _database(path):
+def _database(path, *, portable=False):
     connection = None
     try:
-        connection = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.2)
+        immutable = portable and not path.with_name(path.name + "-wal").exists()
+        uri = path.as_uri() + ("?mode=ro&immutable=1" if immutable else "?mode=ro")
+        connection = sqlite3.connect(uri, uri=True, timeout=0.2)
         connection.execute("PRAGMA query_only=ON")
         connection.execute("BEGIN")
         version = connection.execute("PRAGMA user_version").fetchone()[0]
@@ -292,9 +296,9 @@ def _rebuild_motion(records, original_events, calibrations, metadata):
     return events
 
 
-def _source_background(observation, calibration):
+def _source_background(observation, calibration, video=None):
     source = observation.get("observation_source", {})
-    path = source.get("video")
+    path = str(video) if video is not None else source.get("video")
     sequence = observation.get("observation_frame_index")
     homography = calibration.get("board", {}).get("homography")
     if (not isinstance(path, str) or not Path(path).is_file() or isinstance(sequence, bool)
@@ -344,7 +348,7 @@ def _read_index(inputs):
     initial = memory.get(1)
     if path is not None:
         try:
-            with _database(path) as (connection, schema_version):
+            with _database(path, portable=inputs.video is not None) as (connection, schema_version):
                 metadata = {key: json.loads(payload) for key, payload in connection.execute("SELECT key, payload FROM metadata")}
                 calibrations = _calibration_map(_mapping(payload, "calibration") for (payload,) in connection.execute(
                     "SELECT payload FROM calibrations ORDER BY version"))
@@ -389,7 +393,7 @@ def _read_index(inputs):
             and any(event.get("interruption_reason") == "recalibration" for event in events.values())):
         if path is not None:
             try:
-                with _database(path) as (connection, _):
+                with _database(path, portable=inputs.video is not None) as (connection, _):
                     events = _rebuild_motion(_rebuild_records(connection, memory, cutoff), events, calibrations, metadata)
             except (OSError, sqlite3.Error):
                 if len(memory) != cutoff:
@@ -416,7 +420,7 @@ def _read_index(inputs):
     retained = {sequence: entry for sequence, entry in memory.items() if sequence in endpoints}
     retained[1] = initial
     frames = {key: image for key, image in inputs.frames.items() if key in frame_keys}
-    index = ReplayIndex(path, cutoff, schema_version, steps, retained, metadata, calibrations, frames)
+    index = ReplayIndex(path, cutoff, schema_version, steps, retained, metadata, calibrations, frames, inputs.video)
     _scene(index, steps[0], initial)
     return index
 
@@ -426,7 +430,7 @@ def _read_observation(index, sequence):
         return index._memory[sequence]
     if index.path is None:
         raise ReplayError(f"No disk history for replay observation {sequence}")
-    with _database(index.path) as (connection, _):
+    with _database(index.path, portable=index.video is not None) as (connection, _):
         return _disk_record(connection, sequence, index._memory[1]["units"])
 
 
@@ -439,7 +443,7 @@ def _read_background(index, key, observation, calibration, *, use_source=False):
             pass
     if frame is None and use_source:
         try:
-            frame = _source_background(observation, calibration)
+            frame = _source_background(observation, calibration, index.video)
         except (OSError, ValueError, KeyError, TypeError, cv2.error):
             pass
     return frame

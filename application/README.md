@@ -49,3 +49,15 @@ python -B -c "import numpy as np; from components.homography.geometry import tra
 python -B tools/setup_facing.py --help
 python -B -m frontend.qt --help
 ```
+
+## Offline results
+
+`python -m application.offline VIDEO --registration ARCHIVE --output-dir NEW_DIRECTORY --seconds 300` uses the existing registration loader, EdgeTAM, automatic recovery, tray worker and motion history. Use the video that matches the archived registration frame. The new directory must not already exist and cannot sit inside the input registration.
+
+Registration normally requires pixel equality. For a verified cross-platform decode discrepancy, pass both `--registration-frame FRAME` and `--registration-video-sha256 SHA256` to the offline runner. Obtain the expected digest independently from the original video that passed strict registration validation. The supplied video must match that digest and the saved frame index. Direct positioning and a separate decoder advanced from an earlier frame must agree on the raw frame. The rectified comparison allows a maximum channel difference of 32/255, at most 1% of channels above 2/255, and at most 0.5% above 3/255. The result manifest records the measured values.
+
+The registration seed is the first sample. For FPS `f`, propagation reads `seed_frame + floor(k * f)` for `k = 1…N` inclusive when the source has that frame. It waits for the current model and geometry queues before moving to the next frame. The sample records the decoder's actual frame and timestamp. A source that ends before the requested endpoint leaves a visible unprocessed tail. Unresolved automatic searches remain in tracking state and recovery logs for human follow-up. No operator input is expected while running.
+
+The result consists of `offline.json`, `samples/`, and the generated registration subdirectory with SQLite history and Replay images. Keep all of it together. Samples hold packed compressed masks in rectified pixels, matching tray corners in source and metric coordinates, and per-unit states. The manifest stores the roster, calibration and a source video digest. Transport the result together with the same video bytes. The video can be renamed. Completed results or partial results with saved samples can be inspected after the batch stops.
+
+Open with `python -m frontend.qt VIDEO --offline RESULT_DIRECTORY`. Timeline uses the last recorded observation at or before the selected time. It displays which observation is shown, including when the selection is in the unprocessed tail. History is the existing read-only event Replay. Distance uses the displayed observation's accepted trays. Masks, Trays and Labels affect display. The viewer does not build a tracker or rerun inference.

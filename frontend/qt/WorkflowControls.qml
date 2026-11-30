@@ -96,6 +96,7 @@ ColumnLayout {
                 }
 
                 RowLayout {
+                    visible: !controls.uiState.offline
                     spacing: 6
 
                     ConsoleButton {
@@ -486,11 +487,49 @@ ColumnLayout {
                 }
 
                 ConsoleButton {
-                    text: controls.kind === "debug" ? "Resume Live" : "Back to Live"
+                    text: controls.uiState.offline ? "Back to timeline" : controls.kind === "debug" ? "Resume Live" : "Back to Live"
                     shortcut: "Esc"
                     implicitHeight: 32
                     enabled: !flow.state.busy
                     onClicked: flow.action("cancel")
+                }
+            }
+
+            ColumnLayout {
+                visible: controls.uiState.offline && controls.kind === "live"
+                Layout.fillWidth: true
+                spacing: 2
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Text {
+                        text: offlineSlider.value.toFixed(2) + "s"
+                        color: controls.theme.ink
+                    }
+                    Slider {
+                        id: offlineSlider
+                        objectName: "offlineTimeline"
+                        Layout.fillWidth: true
+                        from: 0
+                        to: controls.uiState.offlineDuration || 1
+                        onMoved: ui.seekOffline(value)
+                        Binding {
+                            target: offlineSlider
+                            property: "value"
+                            value: controls.uiState.offlinePosition || 0
+                            when: !offlineSlider.pressed
+                        }
+                    }
+                    Text {
+                        text: (controls.uiState.offlineDuration || 0) + "s"
+                        color: controls.theme.inkSecondary
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: controls.uiState.offlineObservation || ""
+                    color: controls.theme.inkSecondary
+                    elide: Text.ElideRight
                 }
             }
 

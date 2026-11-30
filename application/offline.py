@@ -1,0 +1,171 @@
+"""Portable 1 Hz results using the accepted match pipeline and its existing history."""
+import argparse
+from dataclasses import asdict
+import hashlib
+import json
+from math import floor
+from pathlib import Path
+from time import sleep
+
+import numpy as np
+
+MANIFEST = "offline.json"
+
+
+def video_identity(path):
+    path = Path(path)
+    with path.open("rb") as file:
+        return {"bytes": path.stat().st_size, "sha256": hashlib.file_digest(file, "sha256").hexdigest()}
+
+
+def _json(value):
+    def convert(item):
+        if isinstance(item, Path):
+            return str(item)
+        if isinstance(item, (np.ndarray, np.generic)):
+            return item.tolist()
+        raise TypeError(f"Cannot store {type(item).__name__}")
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, default=convert)
+
+
+def _publish(root, manifest):
+    path = root / MANIFEST
+    pending = root / (MANIFEST + ".tmp")
+    pending.write_text(_json(manifest), encoding="utf-8")
+    pending.replace(path)
+
+
+def _drain(match, done):
+    session = match._session
+    while True:
+        match.tick()
+        if session.model_failed:
+            raise RuntimeError(session.note)
+        if done():
+            return
+        sleep(.004)
+
+
+def _sample(session, store, root, manifest, second):
+    data, current = session.data, session.data.current
+    prediction, metadata = current.prediction, current.prediction_metadata
+    frame_index = session.source.frame_index
+    if prediction is None or metadata["frame_index"] != frame_index:
+        raise RuntimeError(f"No accepted offline prediction for frame {frame_index}")
+    geometry = prediction.get("geometry_metadata", {})
+    aligned = (geometry.get("frame_index") == frame_index and
+               geometry.get("calibration_version") == metadata.get("calibration_version"))
+    trays = {obj: {key: tray[key] for key in ("corners_plane", "corners_image", "corners_source")
+                   if key in tray}
+             for obj, tray in prediction.get("trays", {}).items()
+             if aligned and tray.get("observation_frame_index") == frame_index}
+    if not aligned:
+        # A failed batch cannot carry an earlier tray into this observation.
+        data.record_history(source=metadata, observation=({**prediction, "trays": {}},
+                            current.prediction_frame, metadata))
+    while store.saved_sequence < data._history_sequence:
+        data.poll_history()
+        if store.error:
+            raise OSError(f"Cannot save offline history: {store.error}")
+        sleep(.004)
+
+    masks = np.asarray(prediction["masks"], dtype=bool)
+    row = {"metadata": metadata, "ids": [int(obj) for obj in prediction["object_ids"]],
+           "shape": list(masks.shape), "trays": trays,
+           "unavailable_ids": prediction.get("unavailable_ids", ()),
+           "inactive_ids": prediction.get("inactive_ids", ()),
+           "tracking": {uid: asdict(state) for uid, state in data.tracking.items()},
+           "fronts": data.rules.fronts}
+    with (root / "samples" / f"{second:06d}.npz").open("xb") as stream:
+        np.savez_compressed(stream, bits=np.packbits(masks),
+                            row=np.frombuffer(_json(row).encode("utf-8"), dtype=np.uint8))
+    manifest["samples"].append({"second": second, "frame": frame_index})
+    manifest["history_cutoff"] = store.saved_sequence
+    _publish(root, manifest)
+
+
+def run(video, registration, output, *, seconds=300, registration_video_sha256=None, registration_frame=None, **options):
+    from .app import MatchApplication
+
+    if type(seconds) is not int or seconds <= 0:
+        raise ValueError("Offline duration must be a positive number of whole source seconds")
+    root = Path(output).resolve()
+    archive = Path(registration).resolve()
+    archive = archive.parent if archive.is_file() else archive
+    if root.is_relative_to(archive):
+        raise ValueError("Keep offline output outside the original registration archive")
+    if (registration_video_sha256 is None) != (registration_frame is None):
+        raise ValueError("Specify both the trusted registration video SHA-256 and frame, or neither")
+    source_proof = None if registration_frame is None else (registration_frame, registration_video_sha256)
+    identity = video_identity(video) if source_proof is None else None
+    root.mkdir(parents=True)
+    (root / "samples").mkdir()
+    match = MatchApplication(video, registration_archive=registration, output_dir=root,
+                             registration_source_proof=source_proof,
+                             offline_sampling=True, tracker="edgetam", **options)
+    session = match._session
+    store = session.data.history_store
+    manifest = None
+    try:
+        fps, start = session.source.fps, session.registration_start_frame
+        if fps < 1:
+            raise ValueError("The source frame rate is too low for independent 1 Hz samples")
+        verification = session.data.current.prediction_metadata.get("registration_source_verification")
+        if source_proof is not None:
+            identity = {"bytes": session.source.path.stat().st_size, "sha256": verification["video_sha256"]}
+        manifest = {"version": 1, "video": identity, "fps": fps, "start_frame": start,
+                    "requested_seconds": seconds, "history": store.path.relative_to(root).as_posix(),
+                    "history_cutoff": 0, "samples": [], "status": "partial",
+                    "board": asdict(session.data.board), "roster": session.data.units.snapshot(),
+                    "rules": session.data.rules.snapshot()}
+        if source_proof is not None:
+            manifest["registration_source_verification"] = verification
+            print(f"Verified registration source: {_json(verification)}", flush=True)
+        _publish(root, manifest)
+        _drain(match, lambda: session.startup_ready and not session.worker.busy)
+        index = start + floor(fps)
+        if index <= session.end_index:
+            receipt = match.start()
+            if receipt.status == "rejected":
+                raise ValueError(receipt.reason)
+            _drain(match, lambda: session.worker.tracker_initialized and not session.pending_play and not session.worker.busy)
+        _sample(session, store, root, manifest, 0)
+        for second in range(1, seconds + 1):
+            index = start + floor(second * fps)
+            if index > session.end_index:
+                break
+            session.request_offline_frame(index)
+            _drain(match, lambda: not session.worker.busy and not session.trays.busy and not session._offline_pending_frame)
+            _sample(session, store, root, manifest, second)
+            print(f"{second}/{seconds}s  source frame {index}", flush=True)
+    finally:
+        match.close()
+    if store.pending_count:
+        raise OSError(f"Cannot finish offline history: {store.error}")
+    manifest["history_cutoff"] = store.saved_sequence
+    manifest["status"] = "complete" if len(manifest["samples"]) == seconds + 1 else "source_end"
+    _publish(root, manifest)
+    return root
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("video", type=Path)
+    parser.add_argument("--registration", type=Path, required=True)
+    parser.add_argument("--output-dir", type=Path, required=True, help="New result directory")
+    parser.add_argument("--seconds", type=int, default=300, help="Source seconds after registration (default 300)")
+    parser.add_argument("--registration-video-sha256", help="Trusted SHA-256 of the independently verified original video")
+    parser.add_argument("--registration-frame", type=int, help="Trusted original registration frame; requires its video SHA-256")
+    parser.add_argument("--device", help="Torch device for the batch")
+    parser.add_argument("--tracker-model", help="Optional EdgeTAM checkpoint")
+    parser.add_argument("--tracker-cache", type=Path)
+    parser.add_argument("--segmentor", dest="model_id", default="facebook/sam3")
+    args = vars(parser.parse_args())
+    try:
+        print(f"Offline result: {run(args.pop('video'), args.pop('registration'), args.pop('output_dir'), **args)}")
+    except (OSError, ValueError, RuntimeError) as error:
+        parser.error(str(error))
+
+
+if __name__ == "__main__":
+    main()

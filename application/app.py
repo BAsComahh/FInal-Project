@@ -17,7 +17,8 @@ from .contracts import (command, CommandReceipt, FrameRef, MatchSnapshot, BoardS
 
 
 class MatchApplication:
-    def __init__(self, video, *, units=None, calibration=None, board_size_in=None, registration_archive=None, **options):
+    def __init__(self, video, *, units=None, calibration=None, board_size_in=None, registration_archive=None,
+                 registration_source_proof=None, **options):
         data = GameData()
         configure_board(data, calibration, board_size_in)
         data.units = UnitRoster.load(units if units is not None else DEFAULT_UNITS)
@@ -35,7 +36,7 @@ class MatchApplication:
         self._revision = 0
         self._debug_was_playing = None
         if registration_archive is not None:
-            receipt = self.registration.load_archive(registration_archive)
+            receipt = self.registration.load_archive(registration_archive, source_proof=registration_source_proof)
             if receipt.status == "rejected":
                 self.close()
                 raise ValueError(receipt.reason)

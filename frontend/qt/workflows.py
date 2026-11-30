@@ -346,6 +346,11 @@ class Workflows(QObject):
     def open(self, tool):
         if self.bridge.closed:
             return
+        if self.bridge.offline:
+            if tool == "replay":
+                self.bridge.live.done()
+                self.refresh(self.match.replay.open())
+            return
         state = self.match.snapshot()
         if tool == "terrain":
             if state.stage != "register" or state.registration_locked or state.board.homography is None:
@@ -607,6 +612,12 @@ class Workflows(QObject):
     def action(self, action):
         if self.bridge.closed:
             return
+        if self.bridge.offline:
+            if action == "cancel":
+                self.refresh(self.match.replay.clear())
+                return
+            if action not in ("refresh", "previous", "next"):
+                return
         if self.mode == "debug":
             if action == "saveDebug":
                 receipt = self.match.save_debug()

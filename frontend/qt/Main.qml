@@ -155,6 +155,7 @@ ApplicationWindow {
                         if (window.table) return "Frame the battlefield"
                         if (window.terrainMode) return "Terrain polygon editor"
                         if (!window.live) return "Build the starting board"
+                        if (s.offline && flowKind !== "replay") return "Offline result"
                         if (flowKind === "replay") return "Historical board"
                         if (flowKind === "recovery") return "Scoped unit recovery"
                         if (flowKind === "recalibrate") return "Board corner alignment"
@@ -206,7 +207,7 @@ ApplicationWindow {
                                 border.color: window.flowKind === "live" ? theme.modeLiveBorder : "transparent"
                             }
                             contentItem: Text {
-                                text: "Live"
+                                text: s.offline ? "Timeline" : "Live"
                                 font.family: theme.fontBody
                                 font.pixelSize: theme.textSm
                                 font.weight: window.flowKind === "live" ? Font.DemiBold : Font.Normal
@@ -228,7 +229,7 @@ ApplicationWindow {
                                 border.color: window.flowKind === "replay" ? theme.modeReplayBorder : "transparent"
                             }
                             contentItem: Text {
-                                text: "Replay"
+                                text: s.offline ? "History" : "Replay"
                                 font.family: theme.fontBody
                                 font.pixelSize: theme.textSm
                                 font.weight: window.flowKind === "replay" ? Font.DemiBold : Font.Normal
@@ -267,7 +268,7 @@ ApplicationWindow {
                     objectName: "resetMatch"
                     text: "Reset"
                     variant: "dangerSubtle"
-                    visible: !window.table
+                    visible: !window.table && !s.offline
                     tooltipText: window.live ? "End this match and start a new registration" : "Clear drafts and start a new registration"
                     onClicked: resetDialog.open()
                 }
@@ -810,6 +811,7 @@ ApplicationWindow {
                         }
 
                         UnitHud {
+                            offline: s.offline
                             anchors.left: parent.left
                             anchors.top: parent.top
                             anchors.bottom: parent.bottom
@@ -1236,8 +1238,8 @@ ApplicationWindow {
         onActivated: flow.state.terrainInfoOpen ? flow.closeTerrainInfo() : flow.clearTerrainSelection()
     }
     Shortcut { sequence: "D"; enabled: window.live && window.flowKind === "live" && s.console.canQuery && !window.modalOpen && !window.textInputActive; onActivated: ui.liveTool("distance") }
-    Shortcut { sequence: "L"; enabled: window.live && window.flowKind === "live" && s.console.canQuery && !window.modalOpen && !window.textInputActive; onActivated: ui.liveTool("los") }
-    Shortcut { sequence: "V"; enabled: window.live && window.flowKind === "live" && s.console.canQuery && !window.modalOpen && !window.textInputActive; onActivated: ui.liveTool("move") }
+    Shortcut { sequence: "L"; enabled: !s.offline && window.live && window.flowKind === "live" && s.console.canQuery && !window.modalOpen && !window.textInputActive; onActivated: ui.liveTool("los") }
+    Shortcut { sequence: "V"; enabled: !s.offline && window.live && window.flowKind === "live" && s.console.canQuery && !window.modalOpen && !window.textInputActive; onActivated: ui.liveTool("move") }
     Shortcut { sequences: ["Left", "A"]; enabled: window.flowKind === "replay" && !window.modalOpen && !window.textInputActive; onActivated: flow.action("previous") }
     Shortcut { sequences: ["Right", "D"]; enabled: window.flowKind === "replay" && !window.modalOpen && !window.textInputActive; onActivated: flow.action("next") }
     Shortcut { sequences: [StandardKey.Undo]; enabled: window.recoveryQuadMode && !window.modalOpen && !window.textInputActive; onActivated: flow.undoRecoveryVertex() }

@@ -65,6 +65,7 @@ class MatchBridge(QObject):
         self._has_interactive = False
         self._local_revision = 0
         self._closed = False
+        self.offline = getattr(match, "offline", False)
         self._snapshot = match.snapshot()
         self.flow = Workflows(self)
         self.timer = QTimer(self)
@@ -111,7 +112,7 @@ class MatchBridge(QObject):
         if self._closed:
             return
         self.match.tick()
-        result = self.match.calibration.take_detected_corners()
+        result = None if self.offline else self.match.calibration.take_detected_corners()
         if result is not None and self.table_mode == "detecting" and self.match.snapshot().stage == "table":
             found = result.value if result.status == "accepted" else {"success": False}
             self.corners = found["corners"] if found["success"] else None
@@ -160,7 +161,7 @@ class MatchBridge(QObject):
                 video_frame = self.flow.render_video(state, state.current.frame)
             self.images.publish(video_frame, kind="video")
             self._display_size = video_frame.shape[1::-1]
-            if not in_replay:
+            if not (in_replay or self.offline):
                 self.match.present(state.source_ref)
             self._video_key = video_key
             self._image_revision += 1
@@ -224,7 +225,9 @@ class MatchBridge(QObject):
         selected_unit = state.units.bindings.get(self.selected)
         progress = state.load_progress
         model_label = (progress[0] if progress else "Model ready" if state.startup_ready else "Preparing model")
-        if state.model_failed:
+        if self.offline:
+            model_label = "Offline · read-only"
+        elif state.model_failed:
             model_label = "Model error · reset to retry"
         observation = state.observation_ref
         age = (max(0, state.source_ref.timestamp_seconds - observation.timestamp_seconds)
@@ -235,6 +238,10 @@ class MatchBridge(QObject):
         calibration_error = calibration["error"] if calibration else None
         self._view = dict(
             stage=state.stage,
+            offline=self.offline,
+            offlineDuration=self.match.duration if self.offline else 0,
+            offlinePosition=self.match.offline_position if self.offline else 0,
+            offlineObservation=state.note if self.offline else "",
             locked=state.registration_locked,
             editable=editable,
             ready=state.startup_ready and not state.model_failed,
@@ -257,7 +264,7 @@ class MatchBridge(QObject):
                 dict(id=int(obj), label=f"{state.units.bindings[obj]} · Mask {obj}")
                 for obj in sorted(unconfirmed_ids & state.units.bindings.keys()) if obj in object_ids
             ],
-            undo=bool(self.flow.points) if terrain_active else (bool(self._manual_vertices) or self.match.registration.can_undo),
+            undo=bool(self.flow.points) if terrain_active else (not self.offline and (bool(self._manual_vertices) or self.match.registration.can_undo)),
             typesA=self._catalog_a,
             typesB=self._catalog_b,
             types=self._catalog,
@@ -713,11 +720,15 @@ class MatchBridge(QObject):
 
     @Slot(QUrl, str)
     def importList(self, url, side):
+        if self.offline:
+            return
         if url.isLocalFile():
             self.refresh_view(self.match.registration.import_unit_list(url.toLocalFile(), side))
 
     @Slot()
     def finish(self):
+        if self.offline:
+            return
         if self._manual_vertices:
             self.refresh_view(CommandReceipt("rejected", "Finish the four corners or undo the draft before saving."))
             return
@@ -731,6 +742,8 @@ class MatchBridge(QObject):
 
     @Slot()
     def start(self):
+        if self.offline:
+            return
         if self._manual_vertices:
             self.refresh_view(CommandReceipt("rejected", "Finish the four corners or undo the draft before starting."))
             return
@@ -744,6 +757,8 @@ class MatchBridge(QObject):
 
     @Slot()
     def reset(self):
+        if self.offline:
+            return
         self.flow.action("cancel")
         receipt = self.match.reset()
         if receipt.status != "rejected":
@@ -757,6 +772,8 @@ class MatchBridge(QObject):
 
     @Slot(QUrl)
     def loadArchive(self, path):
+        if self.offline:
+            return
         if not path.isLocalFile():
             self.refresh_view(CommandReceipt("rejected", "Choose a local registration file or folder."))
             return
@@ -776,7 +793,7 @@ class MatchBridge(QObject):
 
     @Slot(str)
     def liveTool(self, tool):
-        if not self._closed:
+        if not self._closed and (not self.offline or tool in ("select", "distance")):
             self.live.set_tool(tool, self.match.snapshot())
             self.refresh_view()
 
@@ -823,6 +840,11 @@ class MatchBridge(QObject):
                 return
             self.live.escape()
             self.refresh_view()
+
+    @Slot(float)
+    def seekOffline(self, seconds):
+        if self.offline and not self._closed:
+            self.refresh_view(self.match.seek(seconds))
 
     @Slot(str, bool)
     def setOverlay(self, overlay, enabled):

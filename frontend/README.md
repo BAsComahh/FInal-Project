@@ -165,6 +165,10 @@ segment = read_event_history(history_path, events[0]["event_id"]) if events else
 
 事件区间筛选使用**几何观测源时间**，返回与闭区间相交的事件。上一节局部记录的时间筛选使用接纳／操作时间。片段通过序号关联，包含停稳确认及中断证据；源坐标事件允许跨标定，每条局部记录保留原版本，旧事件仍按原单一版本边界读取。并行事件可以引用同一批记录。这些磁盘接口只见已提交结果。
 
+## 离线结果查看
+
+以 `python -m frontend.qt VIDEO --offline RESULT_DIRECTORY` 打开已处理结果。原棋盘的 **Timeline** 按源视频秒拖动，界面标出实际显示的采样点，未跑完的尾段仍可定位并明确提示。**History** 继续按动作切步。可切换 Masks／Trays／Labels，Distance 只用本采样点的有效托盘。此入口只读，不运行模型。批处理方法见[应用说明](../application/README.md#offline-results)。
+
 ## 历史棋盘回放
 
 播放页点击 `Replay` 打开本次注册的历史，默认定位最后一个已完成动作；没有已完成动作时为初始 Step 0。关闭重开会重新定位到当时的末步。回放占主画面，以毫米平面中的矩形和实例 ID 表示单位。后台的视频源、追踪和历史记录继续运行。点击 `Back to Live` 或按 `Esc` 返回最新实况。

@@ -6,8 +6,9 @@ from components.replay import capture_replay_inputs, read_replay_index, read_rep
 
 
 class Replay:
-    def __init__(self, session):
+    def __init__(self, session, *, capture=None):
         self._session = session
+        self._capture = capture
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="replay")
         self.active = False
         self.epoch = 0
@@ -68,7 +69,7 @@ class Replay:
             self._index_future.cancel()
         self.error = ""
         try:
-            inputs = capture_replay_inputs(self._session.data)
+            inputs = self._capture() if self._capture is not None else capture_replay_inputs(self._session.data)
             self._index_future = self._executor.submit(read_replay_index, inputs)
         except Exception as error:
             self._index_future = None

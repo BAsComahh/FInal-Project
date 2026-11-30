@@ -50,6 +50,8 @@ class GeometryQueries:
                 reference.calibration_version != data.board.calibration_version or
                 reference.frame_index != metadata["frame_index"] or revision != data.current.view_revision):
             return CommandReceipt("rejected", "Query requires the current accepted observation.")
+        if getattr(session, "offline", False) and mode != "distance":
+            return CommandReceipt("rejected", "Offline results support Distance only.")
         if any(uid not in data.units.units for uid in unit_ids):
             return CommandReceipt("rejected", "A selected unit is no longer registered.")
         needed = 2 if mode in ("distance", "los") else 1
@@ -95,6 +97,14 @@ class GeometryQueries:
                         "view_revision": view.current.geometry_revision,
                         "metadata": deepcopy(view.current.prediction.get("geometry_metadata", view.current.prediction_metadata)),
                         "image_to_plane": view.board.image_to_plane.copy()}
+        if mode == "distance" and getattr(session, "offline", False):
+            available = {unit["unit_id"] for unit in scene["units"]}
+            missing = [uid for uid in ids if uid in view.units.units and uid not in available]
+            if missing:
+                self.result = freeze({"status": "unavailable",
+                                      "reason": f"Cannot measure distance in this frame. No valid tray for {', '.join(missing)}."})
+                self.result_request = freeze(self._request)
+                return True
         self._future = self._executor.submit(_query, scene, mode, ids)
         return True
 
