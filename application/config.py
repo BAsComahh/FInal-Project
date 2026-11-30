@@ -27,6 +27,15 @@ MOTION_ROTATION_TOLERANCE_DEG = 30.0
 MOTION_SETTLE_SECONDS = 5.0
 MOTION_POSITION_SETTLE_MM = 4.0
 MOTION_ROTATION_SETTLE_DEG = 4.0
+MOTION_MAX_SETTLE_GAP_SECONDS = 3.0
+MOTION_MIN_SETTLE_SAMPLES = 3
+
+MOTION_PARAMETERS = dict(position_tolerance_mm=MOTION_POSITION_TOLERANCE_MM,
+                         rotation_tolerance_deg=MOTION_ROTATION_TOLERANCE_DEG,
+                         settle_seconds=MOTION_SETTLE_SECONDS, position_settle_mm=MOTION_POSITION_SETTLE_MM,
+                         rotation_settle_deg=MOTION_ROTATION_SETTLE_DEG,
+                         max_settle_gap_seconds=MOTION_MAX_SETTLE_GAP_SECONDS,
+                         min_settle_samples=MOTION_MIN_SETTLE_SAMPLES)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUTPUT_DIR = PROJECT_ROOT / "outputs/sam3_registration"

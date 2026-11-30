@@ -7,7 +7,8 @@ import cv2
 import numpy as np
 
 from components.homography.geometry import transform_points
-from .detector import fit_tray
+from components.replay_frames import replay_frame_score
+from .detector import TrayConfig, fit_tray
 from .temporal import TrayStability, describe_mask
 
 
@@ -24,6 +25,7 @@ def fit_registered_trays(frame, prediction, context, *, previous=None, reuse_sta
     """
     trays, errors = {}, {}
     stability = stability or TrayStability()
+    config = TrayConfig()
     mapping = context["image_to_plane"]
     mapping_key = None if mapping is None else tuple(float(value) for value in np.asarray(mapping).ravel())
     for object_id, mask in zip(prediction["object_ids"], prediction["masks"]):
@@ -56,7 +58,12 @@ def fit_registered_trays(frame, prediction, context, *, previous=None, reuse_sta
                              and source_time >= failed_at + stability.failed_retry_seconds)
                 if corners is None:
                     check["failure_retry_due"] = retry_due
-                if stable and not retry_due:
+                reuse = stable and not retry_due
+                if reuse and corners is not None:
+                    iou, fill = replay_frame_score(mask, corners, mask.shape) or (0.0, 0.0)
+                    check.update(tray_mask_iou=iou, tray_mask_fill=fill)
+                    reuse = iou >= config.min_mask_iou and fill > config.min_mask_fill
+                if reuse:
                     if corners is not None:
                         tray = deepcopy(prior)
                         tray.update(method="stable_reuse", fit_method=prior.get("fit_method", prior["method"]),
@@ -78,7 +85,7 @@ def fit_registered_trays(frame, prediction, context, *, previous=None, reuse_sta
                 check.update(refit_displacement_short_sides=displacement, direct_full=direct_full)
                 if direct_full:
                     initial = None
-            result = fit_tray(frame, mask, size, image_to_plane=mapping, initial_corners=initial)
+            result = fit_tray(frame, mask, size, image_to_plane=mapping, config=config, initial_corners=initial)
             if result["success"]:
                 tray = result["best"]
                 tray.update(cache_context=cache_context, observation_frame_index=source_frame)

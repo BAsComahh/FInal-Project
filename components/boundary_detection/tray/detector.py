@@ -39,6 +39,7 @@ class TrayConfig:
     top_k: int = 5
     min_visible_fraction: float = 0.80
     min_mask_fill: float = 0.80
+    min_mask_iou: float = 0.50
     min_adjacent_edge_support: float = 0.65
 
     def validate(self):
@@ -50,7 +51,7 @@ class TrayConfig:
             percent_to_length(getattr(self, key), 1, name=key)
         if not 0 < self.angle_tolerance_deg < 45 or not 0 < self.angle_step_deg <= 45:
             raise ValueError("Angle tolerance must be in (0,45); angle step in (0,45]")
-        for key in ("min_mask_fill", "min_corner_edge_support", "min_single_edge_support"):
+        for key in ("min_mask_fill", "min_mask_iou", "min_corner_edge_support", "min_single_edge_support"):
             if not 0 <= getattr(self, key) <= 1:
                 raise ValueError(f"{key} must be in [0,1]")
         if self.min_mask_coverage is not None and not 0 <= self.min_mask_coverage <= 1:
@@ -165,11 +166,12 @@ def _rank(proposals, method, scorer, config):
 def _reliable_corner(item, method, config):
     return (method != "mask" and config.min_mask_coverage is None
             and item["mask_fill"] > config.min_mask_fill
+            and item["mask_iou"] >= config.min_mask_iou
             and item["corner_support"] >= config.min_adjacent_edge_support)
 
 
 def _acceptance(item, method, config):
-    if item["mask_fill"] <= config.min_mask_fill:
+    if not (item["mask_fill"] > config.min_mask_fill and item["mask_iou"] >= config.min_mask_iou):
         return None
     edge_ok = item["edge_support"] >= _min_edge_support(method, config)
     if config.min_mask_coverage is not None:

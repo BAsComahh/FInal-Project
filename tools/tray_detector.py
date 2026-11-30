@@ -53,6 +53,8 @@ def main():
                         help="Maximum Beam rounds per seed set; 0 scores the seeds only")
     parser.add_argument("--min-mask-fill", type=float, default=defaults.min_mask_fill,
                         help="Fraction of the tray rectangle the mask must strictly exceed")
+    parser.add_argument("--min-mask-iou", type=float, default=defaults.min_mask_iou,
+                        help="Minimum mask-tray intersection over union")
     parser.add_argument("--min-mask-coverage", type=float,
                         help="Additional legacy check on the fraction of mask inside the tray")
     parser.add_argument("--device", help="SAM3 device if --point is used")
@@ -91,7 +93,8 @@ def main():
         config = TrayConfig(mode=args.mode, merge=not args.no_merge, max_work_size=args.max_work_size,
                             angle_tolerance_deg=args.angle_tolerance, angle_step_deg=args.angle_step,
                             refine_rounds=args.refine_rounds,
-                            min_mask_fill=args.min_mask_fill, min_mask_coverage=args.min_mask_coverage,
+                            min_mask_fill=args.min_mask_fill, min_mask_iou=args.min_mask_iou,
+                            min_mask_coverage=args.min_mask_coverage,
                             **{name: getattr(args, name) for name in percent_options})
         config.validate()
         if not np.isfinite(size).all() or min(size) <= 0:

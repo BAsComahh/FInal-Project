@@ -153,11 +153,7 @@ class GameData:
             "rules": self.rules.snapshot(),
             "time_basis": "acceptance/edit clip_source_seconds; geometry retains its own observation source time",
             "spatial_coordinate_basis": SOURCE_COORDINATE_BASIS,
-            "motion_parameters": {"position_tolerance_mm": self.motion_recorder.position_tolerance_mm,
-                                  "rotation_tolerance_deg": self.motion_recorder.rotation_tolerance_deg,
-                                  "settle_seconds": self.motion_recorder.settle_seconds,
-                                  "position_settle_mm": self.motion_recorder.position_settle_mm,
-                                  "rotation_settle_deg": self.motion_recorder.rotation_settle_deg},
+            "motion_parameters": self.motion_recorder.parameters,
         })
         self._history_sequence = 0
         self._history_latest_time = 0.0
@@ -187,8 +183,13 @@ class GameData:
                                or event["updated_sequence"] > self.history_store.saved_sequence}
 
     def finish_motion(self, reason, source):
-        if self.motion_recorder is not None and self.motion_recorder.has_active:
-            self.record_history(kind="interruption", source=source, interruption=reason)
+        if self.motion_recorder is not None:
+            if self.motion_recorder.has_active:
+                self.record_history(kind="interruption", source=source, interruption=reason)
+            else:
+                self.motion_recorder.interrupt_all(None, reason)
+                if self.history_store is not None:
+                    self.history_store.release_active_frames()
 
     def accept_recovery(self, prediction, frame, metadata, object_id, *, source, disappearance_seconds, method="manual"):
         """Accept one confirmed existing ID; drafts never reach this method."""
@@ -235,7 +236,7 @@ class GameData:
                             recovery={"unit_id": unit_id, "object_id": object_id, "method": method})
 
     def record_history(self, *, kind="observation", source=None, interruption=None, recovery=None,
-                       observation=None, tracking=None, interruptions=()):
+                       observation=None, tracking=None, interruptions=(), geometry_gap=False):
         """Record geometry/states; the writer separately retains active step images."""
         current = self.current
         prediction, frame, metadata = (observation if observation is not None else
@@ -280,6 +281,10 @@ class GameData:
             entry["recovery"] = deepcopy(recovery)
         if interruptions:
             entry["tracking_interruptions"] = list(interruptions)
+        if geometry_gap:
+            entry["geometry_gap"] = True
+        if interruption is not None:
+            entry["interruption_reason"] = interruption
         if self.history and {key: value for key, value in self.history[-1].items()
                             if key not in ("sequence", "motion_events", "motion_event_ids")} == entry:
             return False
@@ -303,20 +308,15 @@ class GameData:
                     return replay_frame_score(masks[obj], tray["corners_image"], frame.shape[:2])
                 return None
 
-            events = []
-            for unit_id in interruptions:
-                events.extend(self.motion_recorder.interrupt_unit(unit_id, entry, "mask_missing"))
-            if recovery is not None:
-                events.extend(self.motion_recorder.interrupt_unit(recovery["unit_id"], entry, kind))
-            events.extend(self.motion_recorder.interrupt_all(entry, interruption) if interruption is not None
-                          else self.motion_recorder.observe(entry, source_to_plane=self.board.source_to_plane,
-                                                            frame_score=frame_score))
+            events = self.motion_recorder.observe(entry, source_to_plane=self.board.source_to_plane,
+                                                  frame_score=frame_score)
             entry["motion_events"] = events
             entry["motion_event_ids"] = [event["event_id"] for event in events]
             self.global_history.update({event["event_id"]: event for event in events})
         self.history.append(entry)
         if self.history_store is not None:
-            self.history_store.append(entry, self._calibration_records(), frame=frame)
+            self.history_store.append(entry, self._calibration_records(), frame=frame,
+                                      active_frame_keys=self.motion_recorder.active_frame_keys())
             self._history_latest_time = max(self._history_latest_time, entry["timestamp_seconds"])
             self.poll_history()
         return True

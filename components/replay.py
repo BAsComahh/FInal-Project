@@ -259,6 +259,8 @@ def _rebuild_records(connection, memory, cutoff):
 
 def _rebuild_motion(records, original_events, calibrations, metadata):
     parameters = dict(metadata.get("motion_parameters", {}))
+    for key in ("max_settle_gap_seconds", "min_settle_samples"):
+        parameters.pop(key, None)
     for kind, parameter in (("translation", "position_tolerance_mm"), ("rotation", "rotation_tolerance_deg")):
         values = {event["tolerance"] for event in original_events.values() if event.get("kind") == kind and "tolerance" in event}
         if len(values) > 1:
@@ -470,12 +472,13 @@ def read_replay_scene(index, step_index):
                 captured = _scene(index, step, selected, selected_frame=True)
                 frame = _read_background(index, key, selected, captured["calibration"], use_source=True)
                 if frame is not None:
-                    captured.update(observation=observation, background=frame,
+                    captured.update(observation=observation, display_observation=selected, background=frame,
                                     background_source=selected["observation_source"])
                     return captured
             except (ReplayError, OSError, sqlite3.Error, KeyError, TypeError, ValueError):
                 pass
         key = observation["calibration_version"], sequence
+        scene["display_observation"] = observation
         scene["background"] = _read_background(index, key, observation, scene["calibration"],
             use_source=("replay_frame" in event or event.get("reconstructed_from_source", False)))
         if scene["background"] is not None:

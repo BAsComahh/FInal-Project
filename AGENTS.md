@@ -68,8 +68,9 @@ queries have separate controllers. Manual recovery now has its own controller
 for the EdgeTAM backend. Single-search automatic recovery and candidate review
 are integrated for EdgeTAM; what-if remains unimplemented.
 Do not reopen initial registration or add placeholder flows.
-Replay is authorized on 2026-11-07 as a separate read-only workflow: completed
-movement and rotation each form a step, ordered by their geometry end time.
+Replay is a separate read-only workflow. Each completed maneuver forms one
+step ordered by when settling began. Display the selected screenshot's own
+observation time and geometry. A Move includes any accompanying net turn.
 It replaces the visible live view while source playback, tracking and history
 recording continue; returning live must show the latest data.
 Opening replay selects the latest completed step; Refresh preserves the
@@ -96,10 +97,15 @@ The later 2026-11-08 coordinate decision uses original video pixels as the
 canonical spatial record. Keep source anchors, frame/size and calibration
 provenance; derive rectified display coordinates and millimetre rule inputs
 with the appropriate mapping. Compare both motion poses under the same metric
-mapping. Recalibration alone does not interrupt an action when source mappings
-are compatible; actual tracking/geometry loss still interrupts it. This assumes
-the agreed stable camera. Legacy replay may reconstruct derived events read-only;
-do not rewrite original observations or infer motion across real gaps.
+mapping. Under the stable-camera assumption, compatible recalibration keeps
+motion comparable. The 2026-11-30 decision preserves a settled anchor across
+occlusion, missing geometry, tracking failure and same-ID recovery. Any gap
+clears settling evidence. Require a 5 s window, at least three distinct samples,
+no inter-sample gap over 3 s, and pairwise tolerances of 4 mm and 4°. A net change
+above 30 mm yields one Move with its turn estimate, otherwise a net turn above
+30° yields a Rotate. Gaps or a calibration-induced axis swap limit rotation to
+the shortest equivalent undirected-axis turn. Legacy replay reconstruction
+retains its historical behavior and reads original observations without edits.
 
 The 2026-11-06 product target is continuous display and source playback for
 all post-start workflows, including recovery, geometry tools and B08; a
@@ -114,8 +120,8 @@ uses a SAM seed and an isolated Edge candidate, then a drag of the existing ID
 confirms a targeted mask update. Original tracking/history/rules continue until
 the drop; cancelling a draft leaves the original state unchanged. Only an
 already-failed unit remains failed on cancellation. Clear/retry replaces temporal
-prompt undo. Success clears only the target's old facing and interrupts only its
-unfinished motion.
+prompt undo. Success clears the target's old facing and starts fresh settling evidence for
+that ID while preserving its anchor.
 Confirmed update failures must not reset unrelated objects.
 Automatic recovery searches once per newly failed instance. Only current Missing
 references participate in identity conflicts; already unresolved IDs are not
@@ -134,6 +140,11 @@ errors must not reset unrelated objects or set global model_failed. B08, R and
 close invalidate pending automatic results.
 EdgeTAM is now the default propagation backend, initialized from SAM3's
 registered masks; explicit SAM3 and Cutie selection remain available.
+
+Tray acceptance uses a strict mask fill above 0.80 and a mask–tray IoU of at
+least 0.50 in every fitting branch. Stable reuse checks both thresholds
+against the current mask before accepting a rectangle. Mask coverage remains
+optional.
 
 ## SAM-related work
 

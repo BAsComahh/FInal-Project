@@ -248,7 +248,7 @@ class Workflows(QObject):
         unavailable = []
         observed_time = recorded_time = calib_ver = dimensions = bg_note = "—"
         if scene is not None and scene["step"] == step:
-            obs = scene["observation"]
+            obs = scene["display_observation"]
             stamp = lambda value: "unknown" if value is None else f"{value:.2f}s"
             observed_time = stamp(obs.get("observation_timestamp_seconds"))
             recorded_time = stamp(obs.get("timestamp_seconds"))

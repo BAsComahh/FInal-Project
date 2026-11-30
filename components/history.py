@@ -49,7 +49,7 @@ class HistoryStore:
         self.error = None
         self._pending = []
         self._frames = {}
-        self._active_frames = {}
+        self._active_frames = set()
         self._calibrations = {}
         self._future = None
         self._batch_size = 0
@@ -62,24 +62,17 @@ class HistoryStore:
     def pending_count(self):
         return len(self._pending)
 
-    def append(self, entry, calibrations, *, frame=None):
+    def append(self, entry, calibrations, *, frame=None, active_frame_keys=()):
         if self._closed:
             raise RuntimeError("History store is closed")
         self._pending.append(deepcopy(entry))
         self._calibrations.update({item["version"]: deepcopy(item) for item in calibrations})
+        self._active_frames = set(active_frame_keys)
         self._capture_frames(entry, frame)
         self.poll()
 
     def _capture_frames(self, entry, frame):
-        capture = _step_frame_keys(entry) if entry.get("kind") == "registration" else set()
-        for event in entry.get("motion_events", []):
-            key = event_frame_key(event)
-            if event["status"] == "ongoing" and key is not None:
-                self._active_frames[event["event_id"]] = key
-            else:
-                self._active_frames.pop(event["event_id"], None)
-            if key is not None and event["status"] in ("ongoing", "completed") and key[1] == entry["sequence"]:
-                capture.add(key)
+        capture = {key for key in _step_frame_keys(entry) | self._active_frames if key[1] == entry["sequence"]}
         if frame is not None:
             for key in capture - self._frames.keys():
                 image = frame.copy()
@@ -88,10 +81,14 @@ class HistoryStore:
         self._prune_frames()
 
     def _prune_frames(self):
-        needed = set(self._active_frames.values())
+        needed = self._active_frames.copy()
         for entry in self._pending:
             needed.update(_step_frame_keys(entry))
         self._frames = {key: image for key, image in self._frames.items() if key in needed}
+
+    def release_active_frames(self):
+        self._active_frames.clear()
+        self._prune_frames()
 
     def capture_replay_frames(self):
         """Owner-thread capture; pixels are immutable copies of accepted inputs."""
@@ -142,6 +139,7 @@ class HistoryStore:
             finally:
                 self._executor.shutdown(wait=True)
                 self._closed = True
+                self.release_active_frames()
         return not self._pending
 
     def _open_writer(self):

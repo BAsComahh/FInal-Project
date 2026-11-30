@@ -14,10 +14,10 @@ A desktop prototype for augmenting tabletop wargame match videos. Built around a
 
 1. **Table Calibration & Rectification** — Automatic LSD corner detection (with manual 4-point correction), physical table size confirmation (prefilled with `72 × 48 in` test defaults), and perspective rectification.
 2. **First-Frame Registration & Army Lists** — SAM3 point prompting plus manual rectangle / 4-corner polygon masks; `Import list A` / `Import list B` loads Mantic Companion PDFs or single-army JSON catalogs (defaulting List A to [units.video_estimate.json](inputs/units.video_estimate.json)), infers standard base dimensions, allocates per-type IDs (`A1.1`, `B1.1`), optionally marks initial fronts (`F`), commits references once (`S` or `Start video`), and supports reloading completed archives via `Load registration` or `--registration`.
-3. **Tracking & Adaptive Tray Fitting** — Registers with **SAM3** and propagates masks with **EdgeTAM** by default (`--tracker sam3` or `--tracker cutie` available for comparison). Tray fitting runs asynchronously on a dedicated CPU worker in `adaptive` mode (reusing stable geometry, falling back from local to full directional Chamfer Beam search with >80% mask fill, and showing dashed last-accepted trays with their instance IDs while a tracked unit temporarily fails fitting). `Masks` and `Trays` toggles control display only.
+3. **Tracking & Adaptive Tray Fitting** — Registers with **SAM3** and propagates masks with **EdgeTAM** by default (`--tracker sam3` or `--tracker cutie` available for comparison). Tray fitting runs asynchronously on a dedicated CPU worker in `adaptive` mode (reusing stable geometry, falling back from local to full directional Chamfer Beam search with >80% mask fill and ≥0.50 mask–tray IoU, and showing dashed last-accepted trays with their instance IDs while a tracked unit temporarily fails fitting). `Masks` and `Trays` toggles control display only.
 4. **Tracking Failure & Recovery (EdgeTAM)** — After continuous mask loss (default 10 s in [application/config.py](application/config.py)), EdgeTAM runs one automatic search per newly failed unit (SAM3 text detection + DINOv2-small retrieval; trial gates: cosine ≥ 0.70, margin ≥ 0.10, no occupancy/competition conflicts). Raw CLS takes priority. Weak similarity or margin can trigger a 2D-aligned comparison with the same eligible pool and gates. Unresolved units appear in the A/B review list for `Correct`, `No` (one retry), or isolated manual recovery via the unit menu's red `Correct` action retaining the original ID.
 5. **Live Geometry Tools & Auxiliary Flows** — Unit radial menu for `Distance` (in-canvas measurement label), `LOS`, `Move` (sampled Advance / At the Double / Back / Sidestep / Change facing / Halt poses; Charge deferred), and `Info` profile view/editing; non-blocking `Recalibrate` (fixed-camera assumption), terrain annotation, and `Debug` snapshot capture.
-6. **History & Board Replay** — Continuous SQLite logging (`history.sqlite3`) anchored in original video pixels with metric rule calculations. Translation and rotation are confirmed independently (30 mm / 30° to start, 4 mm / 4° over five source seconds to settle). Read-only `Replay` while live playback, tracking, and recording continue in the background.
+6. **History & Board Replay** — Continuous SQLite logging (`history.sqlite3`) anchored in original video pixels with metric rule calculations. Same-ID motion is confirmed between settled poses, including across occlusion and recovery. Settling requires at least three samples over five source seconds within 4 mm / 4°, with gaps of at most three seconds. Move (>30 mm) includes the estimated tray-axis turn. A turn over 30° becomes Rotate when translation stays within tolerance. Read-only `Replay` orders steps by settling onset and reports the actual displayed frame time while live playback, tracking, and recording continue.
 7. **Disabled by Default / Pending** — Live DVMNet facing tracking is disabled (`FACING_TRACKING_ENABLED = False`; initial `F` registration data is retained). Audience window, What-if simulation, and moving Terrain into Registration are tracked in [TODO.md](TODO.md).
 
 ### Setup & Cross-Machine Portability
@@ -95,7 +95,7 @@ python -m application.offline inputs/match.mp4 --registration outputs/registrati
 python -m frontend.qt inputs/match.mp4 --offline outputs/offline_300
 ```
 
-The batch saves the registration seed and up to 300 later observations. Copy the entire result directory and the matching video to review it on another machine. Qt's read-only Timeline plays the source video with the latest saved 1 Hz observation overlaid, with no model loading. Press **Space** to play or pause, choose **0.5×–4×**, or press **←/→** to skip back or forward 5 seconds. Opening **History** pauses the Timeline and opens the discrete event steps. [Offline format and timing](application/README.md#offline-results).
+The batch saves the registration seed and up to 300 later observations. Copy the entire result directory and the matching video to review it on another machine. Qt's read-only Timeline plays the source video with the latest saved 1 Hz observation overlaid, with no model loading. Press **Space** to play or pause, choose **0.5×–4×**, or press **←/→** to skip back or forward 5 seconds. Opening **History** pauses the Timeline and opens the discrete event steps. Use `python -m application.offline_rebuild SOURCE_ARCHIVE VIDEO NEW_DIRECTORY` to derive settled history and filtered trays from a saved result. [Offline format and timing](application/README.md#offline-results).
 
 ## 中文
 
@@ -113,7 +113,7 @@ The batch saves the registration seed and up to 300 later observations. Copy the
    - 草稿保存在内存中，`S` 或首次 `Start video` 仅提交一次最终 reference 并锁定注册；支持通过 `Load registration` 或 `--registration` 复用已完成注册存档。
 3. **视频追踪与自适应托盘拟合**
    - 默认由 **SAM3** 完成首帧注册，再将已注册 mask 交给 **EdgeTAM** 持续传播（可通过 `--tracker sam3` / `--tracker cutie` 对照，详见 [追踪说明](components/tracking/README.md)）。
-   - 托盘拟合固定为 `adaptive` 模式并由独立 CPU 线程异步运行：稳定 mask 复用几何，变化时优先局部拟合、大位移或失败后回退至完整[方向 Chamfer Beam 搜索](components/boundary_detection/tray/README.md#逐级回退)（要求矩形填充率 > 80%）。Live 中仍有 mask 但暂时拟合失败的单位以虚线保留上次接纳框，并在框旁标出实例 ID。`Masks` / `Trays` 开关仅控制叠加显示。
+   - 托盘拟合固定为 `adaptive` 模式并由独立 CPU 线程异步运行：稳定 mask 复用几何，变化时优先局部拟合、大位移或失败后回退至完整[方向 Chamfer Beam 搜索](components/boundary_detection/tray/README.md#逐级回退)（要求矩形填充率 > 80%、mask–托盘 IoU ≥ 0.50）。Live 中仍有 mask 但暂时拟合失败的单位以虚线保留上次接纳框，并在框旁标出实例 ID。`Masks` / `Trays` 开关仅控制叠加显示。
 4. **追踪失败与身份恢复（EdgeTAM）**
    - 持续无 mask 达到阈值（默认 10 s，见 [application/config.py](application/config.py)）后进入内部 Missing，后台对每个新失败实例执行一次自动搜索（SAM3 文本检测 + DINOv2-small 外观匹配，试运行门槛：余弦相似度 ≥ 0.70、分差 ≥ 0.10 且无占用／竞争冲突）。先比较原图 CLS，相似度或分差不足时才在同一合格候选池补查 2D 转正。
    - 未自动接回的结果进入右侧 A／B 审核列表，可 `Correct` 确认、`No` 发起一次新搜索，或通过单位菜单红色 `Correct` 进行保留原 ID 的隔离手动恢复。
@@ -122,7 +122,7 @@ The batch saves the registration seed and up to 300 later observations. Copy the
    - 支持播放期间不停源的 `Recalibrate`（固定相机假设）、地形标注（计划后续移至注册页）以及 `Debug` 诊断快照导出。
 6. **历史记录与棋盘回放**
    - 本局数据由 [GameData](components/game_data.py) 与无窗口核心 [MatchApplication](application/README.md) 管理，以原视频像素为基准持续写入 `history.sqlite3`（规则运算仍使用毫米）。
-   - 独立确认平移／旋转事件（启动 30 mm／30°，停稳 4 mm／4° 持续 5 源秒计为一步）；`Replay` 按已完成步数重建历史棋盘并从停稳窗口选图，回放期间后台追踪与记录照常推进，`Back to Live` 返回最新实况。
+   - 按同一实例的起终点停稳确认动作。遮挡、几何缺失、失败或同 ID 恢复保留锚点，重新收集停稳证据。窗口至少 3 个样本、5 源秒，相邻间隔至多 3 秒，位置／无向轴角跨度至多 4 mm／4°。净位移超过 30 mm 的 Move 同时记录估计转角，否则净转角超过 30° 才记 Rotate。`Replay` 按停稳起点排序，显示所选截图的真实观测时间，后台追踪与记录照常推进。
 7. **默认关闭与待开发项**
    - 实时正面追踪（DVMNet，`FACING_TRACKING_ENABLED = False`）默认停用，仅保留注册初始 `F` 资料与实验代码，详见 [正面说明](frontend/README.md#dvmnet-辅助正面)。
    - 独立观众窗口、What-if 推演及 Terrain 迁入注册页见 [TODO.md](TODO.md)。
@@ -224,7 +224,7 @@ frontend/
 components/
   game_data.py              本局共享状态与观测快照
   history.py                后台 SQLite 历史写盘与索引查询
-  motion_history.py         独立平移／旋转事件检测
+  motion_history.py         起终点停稳动作与回放选帧
   replay.py                 历史索引与步进场景重建
   recalibration.py          桌角、mask 与标注跨标定坐标迁移
   registration/             军表 PDF 解析、单位目录、绑定与 reference 导出

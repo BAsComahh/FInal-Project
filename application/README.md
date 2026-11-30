@@ -34,7 +34,7 @@ finally:
 - 恢复：`open(unit_id=None, *, manual=False)`（`manual=True` 打开指定原 ID 的手动矫正）、`point(source_point, positive, FrameRef)`、`manual_mask(source_corners, FrameRef)`、`clear_candidate()`／`cancel()`、`bind(unit_id, candidate_generation)`、`reject()`／`report_error(unit_id)`。`snapshot().recovery` 提供候选、阶段及代次；最终 mask 由应用同帧推进并验证（低于 `RECOVERY_OVERLAP_REJECT_RATIO` 的轻微贴边接触自动裁去，实质重叠则拒绝并保留候选草稿），调用方不能提交任意旧 mask。
 - 查询：`query(mode, unit_ids, observation_ref, view_revision)` 合并尚未启动的旧请求。result／result_request 是只读结果；`result_current(snapshot)` 检查叠加是否仍有效。源帧前进本身不伪造新观测。
 - 资料：`update_unit_profile(unit_id, values, FrameRef)`、`set_front(unit_id, source_point, observation_ref)`、`add_terrain(source_vertices, values, FrameRef)`、`update_terrain(terrain_id, values, FrameRef)`、`delete_terrain(terrain_id, FrameRef)` 与 `undo_terrain()`（地形编辑与初始正面仅在注册锁定前允许）；表单与屏幕草稿留 frontend。
-- 回放：`open()`／`refresh()`／`select(index)`／`navigate(delta)`／`clear()`，通过只读 scene 与 steps 展示。它不暂停源，也不进入模型队列。
+- 回放：`open()`／`refresh()`／`select(index)`／`navigate(delta)`／`clear()`，通过只读 scene 与 steps 展示。步骤时刻取停稳起点，`scene["observation"]` 保留事件终点，`scene["display_observation"]` 对应实际展示的选图、观测时刻和整盘叠层。它不暂停 Live 源，也不进入模型队列。
 
 `present(source_ref)` 只固定实际显示的交互采样帧，不负责驱动追踪。点输入和手绘四角都采用该帧的原图像素坐标，应用用当前帧引用对应的标定在拉正图上生成掩码。过期代次、标定或已无法取得的帧明确拒绝。模型若已越过被点击帧，也不能回退记忆或把点击改解释到最新帧。采样帧／在途请求之外不缓存整段视频。`start_tracker` 交接独立追踪后端后立即释放首帧注册 SAM3 会话；运行期在输出目录启用 `crash_traceback.log`（`faulthandler`），并在当前会话目录持久记录 `runtime_diagnostics.jsonl`（阶段事件、每 30 步传播及首次异常的进程 RAM、物理 GPU 名称与显存、会话帧／锁页内存统计及完整 traceback）。
 
@@ -50,6 +50,8 @@ python -B tools/setup_facing.py --help
 python -B -m frontend.qt --help
 ```
 
+动作记录按同 ID 的两个停稳姿态生成。跟踪或几何缺口和同 ID 恢复清空停稳窗口，保留最后确认锚点和离锚前实测起点。窗口至少 3 个样本及 5 源秒，相邻间隔 ≤3 秒，整窗位置／轴角跨度 ≤4 mm／4°。净位移超过 30 mm 的 Move 包含净转角，否则净转角超过 30° 才生成 Rotate。缺口或长轴互换时只估计最短等效转角，矩形／正方形周期为 180°／90°。托盘拟合各分支的默认验收要求填充率 >0.80、mask–托盘 IoU ≥0.50。
+
 ## Offline results
 
 `python -m application.offline VIDEO --registration ARCHIVE --output-dir NEW_DIRECTORY --seconds 300` uses the existing registration loader, EdgeTAM, automatic recovery, tray worker and motion history. Use the video that matches the archived registration frame. The new directory must not already exist and cannot sit inside the input registration.
@@ -59,5 +61,7 @@ Registration normally requires pixel equality. For a verified cross-platform dec
 The registration seed is the first sample. For FPS `f`, propagation reads `seed_frame + floor(k * f)` for `k = 1…N` inclusive when the source has that frame. It waits for the current model and geometry queues before moving to the next frame. The sample records the decoder's actual frame and timestamp. A source that ends before the requested endpoint leaves a visible unprocessed tail. Unresolved automatic searches remain in tracking state and recovery logs for human follow-up. No operator input is expected while running.
 
 The result consists of `offline.json`, `samples/`, and the generated registration subdirectory with SQLite history and Replay images. Keep all of it together. Samples hold packed compressed masks in rectified pixels, matching tray corners in source and metric coordinates, and per-unit states. The manifest stores the roster, calibration and a source video digest. Transport the result together with the same video bytes. The video can be renamed. Completed results or partial results with saved samples can be inspected after the batch stops.
+
+To derive history from an existing version 2 result, run `python -m application.offline_rebuild SOURCE_ARCHIVE VIDEO NEW_DIRECTORY` or call `rebuild_offline_history` from `application.offline_rebuild`. The helper verifies the video digest, filters archived fitter outputs by rectified mask–tray IoU (default 0.50), repairs rejected last-accepted positions, and runs the production recorder. It preserves the archived work-plane fill decision. The rebuilt database updates events and observation references, records any active departures at session close, and extracts step JPEGs from the video. It publishes a new archive after verification and opens no source SQLite files for writing.
 
 Open with `python -m frontend.qt VIDEO --offline RESULT_DIRECTORY`. Timeline plays the source video continuously and overlays the last recorded 1 Hz observation at or before the current position. Use **Space** to play or pause, the **0.5×–4×** speed selector, and **←/→** to skip back or forward 5 seconds. The Timeline displays the video and observation frames separately and marks an unprocessed tail. Opening History pauses the Timeline and opens the saved event steps. Distance uses the observation's accepted trays even with Trays hidden. The viewer is read-only and model-free.

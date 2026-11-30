@@ -260,7 +260,11 @@ def step_summary_text(step):
     if event.get("kind") == "translation":
         disp = event.get("net_displacement_mm")
         if isinstance(disp, (int, float)) and math.isfinite(disp):
-            return f"{disp / 25.4:.2f} in · {disp:.1f} mm"
+            summary = f"{disp / 25.4:.2f} in · {disp:.1f} mm"
+            deg = event.get("rotation_deg_estimate")
+            if isinstance(deg, (int, float)) and math.isfinite(deg) and abs(deg) >= 10.0:
+                summary += f" · {deg:+.1f}°"
+            return summary
     elif event.get("kind") == "rotation":
         deg = event.get("rotation_deg_estimate")
         if isinstance(deg, (int, float)) and math.isfinite(deg):

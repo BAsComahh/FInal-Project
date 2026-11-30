@@ -31,11 +31,7 @@ class MatchSession:
         self.offline_sampling = offline_sampling
         self._offline_pending_frame = False
         self.data.rules.track_facing = config.FACING_TRACKING_ENABLED
-        self.data.motion_recorder = MotionRecorder(position_tolerance_mm=config.MOTION_POSITION_TOLERANCE_MM,
-                                                   rotation_tolerance_deg=config.MOTION_ROTATION_TOLERANCE_DEG,
-                                                   settle_seconds=config.MOTION_SETTLE_SECONDS,
-                                                   position_settle_mm=config.MOTION_POSITION_SETTLE_MM,
-                                                   rotation_settle_deg=config.MOTION_ROTATION_SETTLE_DEG)
+        self.data.motion_recorder = MotionRecorder(**config.MOTION_PARAMETERS)
         self.output_dir = Path(output_dir) if output_dir is not None else config.DEFAULT_OUTPUT_DIR
         self._fault_file = open_fault_log(self.output_dir)
         self.worker = TaskWorker(model_id, device, profile=profile, tray_search=tray_search,
@@ -378,18 +374,22 @@ class MatchSession:
         if request["generation"] != self.generation:
             self.trays.accept(request, valid=False)
             return
-        if error is not None:
-            self.trays.accept(request, valid=False)
-            if direct:
-                self.worker.record_direct_geometry(request, prediction, error)
-            self.note = f"Tray/facing update failed; mask tracking continues: {error}"
-            return
         current = self.data.current
         metadata = request["metadata"]
         previous = (current.prediction or {}).get("geometry_metadata")
         valid = (metadata.get("calibration_version") == self.data.board.calibration_version and
                  current.prediction is not None and metadata["frame_index"] <= current.prediction_metadata["frame_index"] and
                  (previous is None or metadata["frame_index"] >= previous["frame_index"]))
+        if error is not None:
+            current_batch = self.trays.awaiting is not None and request.get("tray_epoch") == self.trays.epoch
+            self.trays.accept(request, valid=False)
+            if direct:
+                self.worker.record_direct_geometry(request, prediction, error)
+            if valid and current_batch:
+                self.data.record_history(kind="tracking_gap", source=self.source.metadata(),
+                                         geometry_gap=True)
+            self.note = f"Tray/facing update failed; mask tracking continues: {error}"
+            return
         if not self.trays.accept(request, valid=valid):
             return
         if direct:
