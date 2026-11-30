@@ -18,7 +18,7 @@ G 是轮廓清楚的开发检查。A–F 六个验证画面包含五个画面来
 | DeepLSD | 346.0 ms | 94.5 ms | 80.3% | 46.9／16.2 ms | 0.50／0.28 ms |
 | OpenCV LSD | 71.7 ms | 18.8 ms | 86.0% | 225.3／65.0 ms | 1.65／0.61 ms |
 
-联合选择只计从共享长线池开始的增量；它不是整条新管线时长。当前拟合口径含当前合并、筛线、四角整理及轻量重复预处理，不含检测。所有线段、选边、误差、拒绝或估算标志按帧可查。[桌边逐项表](table.csv) · [原始桌边数据](table_results.json)
+联合选择只计从共享长线池开始的增量；它不是整条新管线时长。当前拟合口径含当前合并、筛线、四角整理及轻量重复预处理，不含检测。所有线段、选边、误差、拒绝或估算标志按帧可查。[桌边逐项表](data/table.csv) · [原始桌边数据](data/table_results.json)
 
 ## 托盘
 
@@ -34,11 +34,11 @@ T1–T6 各臂均 **4 次角点分支通过、2 次拒绝**。四个通过结果
 | DeepLSD | 9.11 ms | 35.32 ms | 2.94 px | 10.10 / 225.54 ms |
 | OpenCV LSD | 0.98 ms | 57.16 ms | 3.79 px | 1.40 / 270.64 ms |
 
-桌边主要是注册／B08 的首帧成本；托盘表为单个已发起重拟合的耗时，且为顺序台架。Live 复用或等待重试时没有这些工作，重拟合数、线程数、CPU/GPU 竞争和缓存均会改变整批耗时。原 T7 快照记录 22 复用、6 重拟合、1 等待，只用于说明工作负载构成，不拿它和本次单托盘相加或当吞吐基准。[托盘逐项表](tray.csv) · [原始托盘分支与评分](tray_results.json)
+桌边主要是注册／B08 的首帧成本；托盘表为单个已发起重拟合的耗时，且为顺序台架。Live 复用或等待重试时没有这些工作，重拟合数、线程数、CPU/GPU 竞争和缓存均会改变整批耗时。原 T7 快照记录 22 复用、6 重拟合、1 等待，只用于说明工作负载构成，不拿它和本次单托盘相加或当吞吐基准。[托盘逐项表](data/tray.csv) · [原始托盘分支与评分](data/tray_results.json)
 
 ## 运行和复现
 
-Windows，Python 3.13，项目前端当前 OpenCV 5.0.0。OpenCV LSD 和后端拟合跑 CPU，cv2 设单线程。ELSED 用 g++ 13.2 构建作者 C++ 三个核心源，与临时编译的静态 OpenCV 4.11 core/imgproc 链接；薄 CLI 仅适配灰度字节和输出，参数按作者 Python 默认。ELSED 检测时间不计子进程启动或临时输入读写。DeepLSD 用 FP32 PyTorch 2.13.0+rocm10.0.0、**实测 AMD Radeon RX 7900 XT**；检测计同步网络前向、传输和 CPU 线段提取。作者锁定的旧 pytlsd 子模块无法用本机新 CMake/Python 直接构建，实际使用同一作者发布的 pytlsd 0.0.2 Windows 构建。没有替换 DeepLSD 网络、检测逻辑或权重。原权重 SHA-256、提交和项目模块哈希见 provenance 文件。DeepLSD 本地模型读取及转移约 0.22 s，独立进程的小输入首次推理约 6–7 s。第一次处理若干新分辨率时也更慢，不能把热中位当注册首帧墙钟时间。此测量不含项目运行其它模型时的 GPU 等待，也不估最大显存。[来源和版本](sources.json)
+Windows，Python 3.13，项目前端当前 OpenCV 5.0.0。OpenCV LSD 和后端拟合跑 CPU，cv2 设单线程。ELSED 用 g++ 13.2 构建作者 C++ 三个核心源，与临时编译的静态 OpenCV 4.11 core/imgproc 链接；薄 CLI 仅适配灰度字节和输出，参数按作者 Python 默认。ELSED 检测时间不计子进程启动或临时输入读写。DeepLSD 用 FP32 PyTorch 2.13.0+rocm10.0.0、**实测 AMD Radeon RX 7900 XT**；检测计同步网络前向、传输和 CPU 线段提取。作者锁定的旧 pytlsd 子模块无法用本机新 CMake/Python 直接构建，实际使用同一作者发布的 pytlsd 0.0.2 Windows 构建。没有替换 DeepLSD 网络、检测逻辑或权重。原权重 SHA-256、提交和项目模块哈希见 provenance 文件。DeepLSD 本地模型读取及转移约 0.22 s，独立进程的小输入首次推理约 6–7 s。第一次处理若干新分辨率时也更慢，不能把热中位当注册首帧墙钟时间。此测量不含项目运行其它模型时的 GPU 等待，也不估最大显存。[来源和版本](data/sources.json)
 
-`reproduce.zip` 放有原样输入、脚本、试验中读取的项目边检测模块及 DeepLSD 模型输出。把归档中的 frames、tray、deep 和 scripts 解到独立实验目录，设置 S41_TMP 到该目录，S41_REPO 到当前项目或保留项目关系的快照。用 sam3-demo Python -B 执行 scripts/table_bench.py、scripts/tray_bench.py、scripts/render.py。复算 DeepLSD 时，用官方仓库提交、ETH 的 deeplsd_md.tar、仅该目录下的 deps，运行 scripts/deep.py table 或 tray；脚本只允许加载官方配置对象和张量。ELSED 配方是 OpenCV 4.11.0 只构建 core,imgproc、静态库、Ninja Release，使用 g++ 的 GNU++14 -O3 -DNDEBUG，Windows 定义 M_PI，链接 OpenCV imgproc、core 与随构建的 zlib，再链接 kernel32、user32、advapi32、ole32、shlwapi。将 elsed_cli.exe 放 S41_TMP。所有档案为离线数据，覆盖多个画面，但缺少跨比赛的大样本、盲复标及原生 Live 延迟测量。[复现文件](reproduce.zip) · [22 页可放大对照](Final-Project-S41-Line-Detection.pdf)
+`data/reproduce.zip` 放有原样输入、脚本、试验中读取的项目边检测模块及 DeepLSD 模型输出。把归档中的 frames、tray、deep 和 scripts 解到独立实验目录，设置 S41_TMP 到该目录，S41_REPO 到当前项目或保留项目关系的快照。用 sam3-demo Python -B 执行 scripts/table_bench.py、scripts/tray_bench.py、scripts/render.py。复算 DeepLSD 时，用官方仓库提交、ETH 的 deeplsd_md.tar、仅该目录下的 deps，运行 scripts/deep.py table 或 tray；脚本只允许加载官方配置对象和张量。ELSED 配方是 OpenCV 4.11.0 只构建 core,imgproc、静态库、Ninja Release，使用 g++ 的 GNU++14 -O3 -DNDEBUG，Windows 定义 M_PI，链接 OpenCV imgproc、core 与随构建的 zlib，再链接 kernel32、user32、advapi32、ole32、shlwapi。将 elsed_cli.exe 放 S41_TMP。所有档案为离线数据，覆盖多个画面，但缺少跨比赛的大样本、盲复标及原生 Live 延迟测量。[复现文件](data/reproduce.zip) · [22 页可放大对照](data/Final-Project-S41-Line-Detection.pdf)
 

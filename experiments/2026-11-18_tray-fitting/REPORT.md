@@ -36,7 +36,7 @@ All 23 trays passed fitting in each condition for both implementations. The meas
 
 ## 原始材料与工作簿定位
 
-原 Word 报告 `tray-fitting-report.docx`、工作簿 `tray-fitting-data.xlsx` 和复现归档 `tray-fitting-experiments.zip` 保存在本地或外部存储，位于 Git 之外。归档保留原始实验记录、代码快照及图表。工作簿保存 1,495 条逐次计时和 299 条逐单位汇总，并保留原流程的 55% 配置对照。历史试验沿用各自的输入筛选和验收门槛。
+本地 `data/` 包含[原 Word 报告](data/tray-fitting-report.docx)、[工作簿](data/tray-fitting-data.xlsx)和[复现归档](data/tray-fitting-experiments.zip)。归档保留原始实验记录、代码快照及图表。工作簿保存 1,495 条逐次计时和 299 条逐单位汇总，并保留原流程的 55% 配置对照。历史试验沿用各自的输入筛选和验收门槛。
 
 - **图 1（`tray-local-vs-full.pdf`）** 比较直接完整搜索和短边 6% 平移组的局部成功配对。条形为中位数，末端标记为 P90。
 - **图 2（`tray-fitting-speed.pdf`）** 展示四种场景的逐单位配对。圆点为单位内中位数，连线连接同一单位，菱形为跨单位中位数。横轴采用对数刻度。

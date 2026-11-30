@@ -22,10 +22,11 @@ treat them as disposable handoff notes just because a task is complete.
 | `待澄清列表.md` | Confirmed tracking-failure/recovery requirements, terminology and unresolved decisions; proposed answers remain unapproved. |
 | `待人工确认.md` | Local verification checklist. Git-ignored; do not stage or commit it. |
 
-Store maintained non-experimental documentation in `docs/`. Git tracks concise
-Markdown summary reports (`*.md`) with key data, protocol, and conclusions in
-`experiments/<topic>/`. Raw data, figures, PDFs, and reproduction archives stay
-in local or external storage and are Git-ignored in `experiments/`. Keep the
+Store maintained non-experimental documentation in `docs/`. Git tracks the
+`experiments/README.md` index and one `experiments/<YYYY-MM-DD_topic>/REPORT.md`
+per experiment with key data, protocol, and conclusions. Keep local raw data,
+figures, PDFs, and reproduction archives in the Git-ignored
+`experiments/<YYYY-MM-DD_topic>/data/` directory or in external storage. Keep the
 root project records above in place. Reserve `outputs/` for temporary or
 reproducible generated files. Move important results to their maintained topic
 folder. The historical tracking research and D35/I14 plan are archived in

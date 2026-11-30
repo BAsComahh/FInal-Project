@@ -1,7 +1,9 @@
 # EdgeTAM 视频追踪推理速度与端到端延迟实验分析报告
 
 > **硬件与软件环境**：AMD Radeon RX 7900 XT（20 GiB VRAM，RDNA3 `gfx1100`）、`PyTorch 2.13.0+rocm10.0.0`、`Transformers 5.18.0`、EdgeTAM 权重 `yonigozlan/EdgeTAM-hf`（`c266ce5`）。  
-> **文档状态**：本文汇总了 2026-11-15 至 2026-11-18 的排查实验、真实长局 SQLite/诊断日志统计与 RX 7900 XT 控制变量基准测试，以及面向 `components/tracking/edgetam.py` 和 `application/session.py` 的可执行优化方案（当前仅作研究与方案归档，尚未修改生产代码）。
+> **历史记录**：本文汇总了 2026-11-15 至 2026-11-18 的排查实验、真实长局 SQLite/诊断日志统计与 RX 7900 XT 控制变量基准测试，以及面向 `components/tracking/edgetam.py` 和 `application/session.py` 的可执行优化方案（当时尚未修改生产代码）。
+>
+> 后续接入与实测见[项目思路](../../项目思路.md#2026-11-18edgetam-局部-fp16-注意力加速有界-gpu-会话状态与托盘直出解耦)。
 
 ---
 
@@ -132,6 +134,8 @@
    - 当 `propagate #(k+1)` 在 `t2 = t1 + 1.5s` 完成时，由于 `self.trays.future` 里还卡着第 `#k` 帧的结果未取走，`self.trays.start(...)`（第 555 行）**无法启动第 `#(k+1)` 帧的托盘拟合**（`self.future is not None`）；
    - 等第 310 行把第 `#k` 帧送进 `TaskWorker("facing")` 空跑一圈（耗时一个 Qt tick `~15 ms`）并在下一轮 `advance()` 调用 `_accept_geometry` 后，第 `#k` 帧才终于在 `t2 + 0.02s` 写入数据库与前端显示——这解释了为什么 `history.sqlite3` 中 **`obs_ts[k+2]` 精确等于 `acc_ts[k] + 0.02s`**，也解释了为什么 `e2e_lat` 恒等于 **`2 × 单步传播耗时 ≈ 3.0s ~ 3.6s`**。
 
+6. **遮挡期间的观测缺口**：下一帧可见对象集合变化时，几何批次代次递增，等待交付的已完成拟合可能被作废。历史日志出现 10–33 秒的观测缺口，`frame_6b59223eebc5` 的第 758–764 条为连续七条 `tracking_gap`。
+
 ---
 
 ## 4. AMD Radeon RX 7900 XT 控制变量优化实测结果
@@ -164,6 +168,13 @@
 > 在 **`372.8 ms/帧`**（加上真实场景额外条件帧与多线程竞争后预计约 **`450 ~ 550 ms/帧`**）的算力耗时下，配合 `DEFAULT_INFERENCE_FPS = 1.0`（1.0 秒采样间隔）：
 > - 每帧推理都能稳稳在 **`1.0s` 预算以内** 完成，**实际传播步距将从目前的 `1.4s ~ 1.9s` 恢复为精确的 `1.00s`（6 槽记忆稳定覆盖 6.0 秒）**；
 > - 若再解除 Root Cause D 的空转 `"facing"` 管线阻塞，**端到端几何延迟（`e2e_lat`）将从 `3.0s ~ 3.6s` 直接降至 `~0.55s ~ 0.65s`（提速 5~6 倍）**。
+
+---
+
+### 4.3 未采用方案的补充结果
+
+- 对象批处理未提速，且测得存在分数 `object_score_logits` 最大差值 4.61。不同对象的条件帧数量或输入不同时，也不能直接对齐批次。
+- BF16 局部对照与 FP32 基线相差 1,275–1,277 个前景像素（179,310 个中的约 0.71%）。同组 FP16 方案相差 9 个（约 0.005%）。
 
 ---
 
@@ -272,5 +283,5 @@ def _wrap_edgetam_cuda_modules(model):
 *(注：推荐在 `EdgeTamTracker._infer()` 内用 `try ... finally` 清空 `layer0_cache`，将缓存严格限定在同一次 `_infer()` 调用的 `N` 个对象之间复用，不跨帧、不跨 `RecoveryCandidate` 保留张量引用。)*
 
 ### 5.2 `application/session.py`：解除停用 Facing 时的 `TaskWorker` 空转锁步阻塞
-- 在 `MatchSession.advance()`（或 `schedule()` 之前）检查：当 `not self.model_failed` 且 **`self.worker.facing is None`（或 `not self.data.rules.track_facing` / 无 `facing_references`）** 时，一旦 `self.trays.take_ready()` 返回已完成结果，**直接在主循环里调用 `self._accept_geometry(request, prediction, None)` 完成几何提交并释放 `self.trays` 进入下一批**，无需等待 `self.worker.busy == False` 去排队跑空操作 `"facing"`。
+- 在 `MatchSession.advance()`（或 `schedule()` 之前）检查：当 `not self.model_failed` 且 **`self.worker.facing is None`（或 `not self.data.rules.track_facing` / 无 `facing_references`）** 时，一旦 `self.trays.take_ready()` 返回已完成结果，**直接在主循环里调用 `self._accept_geometry(request, prediction, None)` 完成几何提交并释放 `self.trays` 进入下一批**，无需等待 `self.worker.busy == False` 去排队跑空操作 `"facing"`。交付前按现有代次和帧序规则检查，过期结果按无效批次处理。
 - 效果：`TrayWorker` 算完一帧（`~50–150 ms`）后即可立即被接受并上屏/写入历史，再也不会被下一帧 `propagate` 卡住整整一个推理周期。

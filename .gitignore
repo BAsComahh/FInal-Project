@@ -12,5 +12,7 @@ outputs/
 /issues
 
 /experiments/**
-!/experiments/**/
-!/experiments/**/*.md
+!/experiments/README.md
+!/experiments/*/
+!/experiments/*/REPORT.md
+/experiments/*/data/
