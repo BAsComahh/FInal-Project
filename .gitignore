@@ -9,3 +9,8 @@ outputs/
 /inputs/Ja5-2RIOBXU_full*.m4a
 /inputs/Ja5-2RIOBXU_full*.part
 /inputs/Ja5-2RIOBXU_full*.ytdl
+/issues
+
+/experiments/**
+!/experiments/**/
+!/experiments/**/*.md

@@ -22,13 +22,15 @@ treat them as disposable handoff notes just because a task is complete.
 | `待澄清列表.md` | Confirmed tracking-failure/recovery requirements, terminology and unresolved decisions; proposed answers remain unapproved. |
 | `待人工确认.md` | Local verification checklist. Git-ignored; do not stage or commit it. |
 
-Store new maintained documents and final reports in `docs/`, with their
-supporting figures, data, and experiment archives in a topic folder. Keep the
-root project records listed above in place. Reserve `outputs/` for temporary
-or reproducible generated files. Archive any important result in `docs/`
-before treating it as a maintained project artifact. The historical tracking
-research and D35/I14 plan are archived in `docs/tracking/` and `docs/frontend/`.
-Use the root records for current requirements, implementation and open checks.
+Store maintained non-experimental documentation in `docs/`. Git tracks concise
+Markdown summary reports (`*.md`) with key data, protocol, and conclusions in
+`experiments/<topic>/`. Raw data, figures, PDFs, and reproduction archives stay
+in local or external storage and are Git-ignored in `experiments/`. Keep the
+root project records above in place. Reserve `outputs/` for temporary or
+reproducible generated files. Move important results to their maintained topic
+folder. The historical tracking research and D35/I14 plan are archived in
+`docs/tracking/` and `docs/frontend/`. Use the root records for current
+requirements, implementation and open checks.
 
 Install Qt through the root `requirements.txt` in a new environment. Existing
 installations can still load PySide6 from `outputs/ui_preview/deps`. The tracker
