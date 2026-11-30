@@ -17,7 +17,7 @@ A desktop prototype for augmenting tabletop wargame match videos. Built around a
 3. **Tracking & Adaptive Tray Fitting** — Registers with **SAM3** and propagates masks with **EdgeTAM** by default (`--tracker sam3` or `--tracker cutie` available for comparison). Tray fitting runs asynchronously on a dedicated CPU worker in `adaptive` mode (reusing stable geometry, falling back from local to full directional Chamfer Beam search with >80% mask fill, and showing dashed last-accepted trays with their instance IDs while a tracked unit temporarily fails fitting). `Masks` and `Trays` toggles control display only.
 4. **Tracking Failure & Recovery (EdgeTAM)** — After continuous mask loss (default 10 s in [application/config.py](application/config.py)), EdgeTAM runs one automatic search per newly failed unit (SAM3 text detection + DINOv2-small retrieval; trial gates: cosine ≥ 0.70, margin ≥ 0.10, no occupancy/competition conflicts). Raw CLS takes priority. Weak similarity or margin can trigger a 2D-aligned comparison with the same eligible pool and gates. Unresolved units appear in the A/B review list for `Correct`, `No` (one retry), or isolated manual recovery via the unit menu's red `Correct` action retaining the original ID.
 5. **Live Geometry Tools & Auxiliary Flows** — Unit radial menu for `Distance` (in-canvas measurement label), `LOS`, `Move` (sampled Advance / At the Double / Back / Sidestep / Change facing / Halt poses; Charge deferred), and `Info` profile view/editing; non-blocking `Recalibrate` (fixed-camera assumption), terrain annotation, and `Debug` snapshot capture.
-6. **History & Board Replay** — Continuous SQLite logging (`history.sqlite3`) anchored in original video pixels with metric rule calculations; independent translation and rotation confirmation (10 mm / 10° to start, 4 mm / 4° over five source seconds to settle). Read-only `Replay` while live playback, tracking, and recording continue in the background.
+6. **History & Board Replay** — Continuous SQLite logging (`history.sqlite3`) anchored in original video pixels with metric rule calculations. Translation and rotation are confirmed independently (30 mm / 30° to start, 4 mm / 4° over five source seconds to settle). Read-only `Replay` while live playback, tracking, and recording continue in the background.
 7. **Disabled by Default / Pending** — Live DVMNet facing tracking is disabled (`FACING_TRACKING_ENABLED = False`; initial `F` registration data is retained). Audience window, What-if simulation, and moving Terrain into Registration are tracked in [TODO.md](TODO.md).
 
 ### Setup & Cross-Machine Portability
@@ -95,7 +95,7 @@ python -m application.offline inputs/match.mp4 --registration outputs/registrati
 python -m frontend.qt inputs/match.mp4 --offline outputs/offline_300
 ```
 
-The batch saves the registration seed and up to 300 later observations. Copy the entire result directory and the matching video to review it on another machine. The Qt timeline reads those observations without running models. [Offline format and timing](application/README.md#offline-results).
+The batch saves the registration seed and up to 300 later observations. Copy the entire result directory and the matching video to review it on another machine. Qt's read-only Timeline plays the source video with the latest saved 1 Hz observation overlaid, with no model loading. Press **Space** to play or pause, choose **0.5×–4×**, or press **←/→** to skip back or forward 5 seconds. Opening **History** pauses the Timeline and opens the discrete event steps. [Offline format and timing](application/README.md#offline-results).
 
 ## 中文
 
@@ -122,7 +122,7 @@ The batch saves the registration seed and up to 300 later observations. Copy the
    - 支持播放期间不停源的 `Recalibrate`（固定相机假设）、地形标注（计划后续移至注册页）以及 `Debug` 诊断快照导出。
 6. **历史记录与棋盘回放**
    - 本局数据由 [GameData](components/game_data.py) 与无窗口核心 [MatchApplication](application/README.md) 管理，以原视频像素为基准持续写入 `history.sqlite3`（规则运算仍使用毫米）。
-   - 独立确认平移／旋转事件（启动 10 mm／10°，停稳 4 mm／4° 持续 5 源秒计为一步）；`Replay` 按已完成步数重建历史棋盘并从停稳窗口选图，回放期间后台追踪与记录照常推进，`Back to Live` 返回最新实况。
+   - 独立确认平移／旋转事件（启动 30 mm／30°，停稳 4 mm／4° 持续 5 源秒计为一步）；`Replay` 按已完成步数重建历史棋盘并从停稳窗口选图，回放期间后台追踪与记录照常推进，`Back to Live` 返回最新实况。
 7. **默认关闭与待开发项**
    - 实时正面追踪（DVMNet，`FACING_TRACKING_ENABLED = False`）默认停用，仅保留注册初始 `F` 资料与实验代码，详见 [正面说明](frontend/README.md#dvmnet-辅助正面)。
    - 独立观众窗口、What-if 推演及 Terrain 迁入注册页见 [TODO.md](TODO.md)。

@@ -9,6 +9,8 @@ ColumnLayout {
     readonly property Theme theme: Theme {}
     readonly property string kind: (flow.state && flow.state.kind) ? flow.state.kind : "live"
     readonly property var replayInfo: (flow.state && flow.state.replayInfo) ? flow.state.replayInfo : ({})
+    readonly property bool offlineScrubbing: offlineSlider.scrubbing
+    readonly property bool offlineSpeedPopupOpen: offlineSpeed.popup.visible
     Layout.fillWidth: true
     spacing: 8
 
@@ -502,22 +504,85 @@ ColumnLayout {
 
                 RowLayout {
                     Layout.fillWidth: true
+                    ConsoleButton {
+                        objectName: "offlinePlayback"
+                        text: controls.uiState.offlinePlaying ? "Pause" : "Play"
+                        tooltipText: "Play / pause (Space)"
+                        Layout.preferredWidth: 64
+                        implicitHeight: 32
+                        focusPolicy: Qt.NoFocus
+                        onClicked: ui.toggleOfflinePlayback()
+                    }
+                    ConsoleButton {
+                        text: "-5s"
+                        tooltipText: "Skip back 5 seconds (←)"
+                        variant: "subtle"
+                        implicitHeight: 32
+                        focusPolicy: Qt.NoFocus
+                        onClicked: ui.stepOffline(-5)
+                    }
+                    ConsoleButton {
+                        text: "+5s"
+                        tooltipText: "Skip forward 5 seconds (→)"
+                        variant: "subtle"
+                        implicitHeight: 32
+                        focusPolicy: Qt.NoFocus
+                        onClicked: ui.stepOffline(5)
+                    }
+                    ConsoleComboBox {
+                        id: offlineSpeed
+                        readonly property var speeds: controls.uiState.offlineSpeeds
+                        objectName: "offlineSpeed"
+                        Component.onCompleted: {
+                            model = speeds.map(speed => speed + "×")
+                            currentIndex = Qt.binding(() => speeds.indexOf(controls.uiState.offlineSpeed))
+                        }
+                        Layout.preferredWidth: 74
+                        focusPolicy: Qt.NoFocus
+                        popup.focus: true
+                        Accessible.name: "Playback speed"
+                        onActivated: index => ui.setOfflineSpeed(speeds[index])
+                    }
                     Text {
+                        id: offlineTime
                         text: offlineSlider.value.toFixed(2) + "s"
                         color: controls.theme.ink
+                        font.family: controls.theme.fontMono
+                        horizontalAlignment: Text.AlignRight
+                        Layout.preferredWidth: Math.ceil(offlineTimeWidth.advanceWidth)
+                        TextMetrics {
+                            id: offlineTimeWidth
+                            font: offlineTime.font
+                            text: offlineSlider.to.toFixed(2) + "s"
+                        }
                     }
                     Slider {
                         id: offlineSlider
                         objectName: "offlineTimeline"
+                        property bool scrubbing: false
+                        property bool resumeAfterScrub: false
                         Layout.fillWidth: true
+                        focusPolicy: Qt.NoFocus
                         from: 0
                         to: controls.uiState.offlineDuration || 1
                         onMoved: ui.seekOffline(value)
+                        onPressedChanged: {
+                            if (pressed) {
+                                resumeAfterScrub = controls.uiState.offlinePlaying
+                                scrubbing = true
+                                if (resumeAfterScrub)
+                                    ui.pauseOfflinePlayback()
+                            } else if (scrubbing) {
+                                ui.finishOfflineScrub(value, resumeAfterScrub)
+                                scrubbing = false
+                            }
+                        }
                         Binding {
                             target: offlineSlider
                             property: "value"
                             value: controls.uiState.offlinePosition || 0
-                            when: !offlineSlider.pressed
+                            when: !offlineSlider.scrubbing
+                            restoreMode: Binding.RestoreNone
                         }
                     }
                     Text {

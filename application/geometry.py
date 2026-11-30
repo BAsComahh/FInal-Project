@@ -1,4 +1,4 @@
-"""Coalesced live-observation queries with independent asynchronous results."""
+"""Coalesced observation queries with asynchronous results during live tracking."""
 
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
@@ -97,14 +97,19 @@ class GeometryQueries:
                         "view_revision": view.current.geometry_revision,
                         "metadata": deepcopy(view.current.prediction.get("geometry_metadata", view.current.prediction_metadata)),
                         "image_to_plane": view.board.image_to_plane.copy()}
-        if mode == "distance" and getattr(session, "offline", False):
+        if getattr(session, "offline", False):
             available = {unit["unit_id"] for unit in scene["units"]}
             missing = [uid for uid in ids if uid in view.units.units and uid not in available]
             if missing:
                 self.result = freeze({"status": "unavailable",
                                       "reason": f"Cannot measure distance in this frame. No valid tray for {', '.join(missing)}."})
-                self.result_request = freeze(self._request)
-                return True
+            else:
+                try:
+                    self.result = freeze(_query(scene, mode, ids))
+                except Exception as error:
+                    self.result = freeze({"status": "unavailable", "reason": str(error)})
+            self.result_request = freeze(self._request)
+            return True
         self._future = self._executor.submit(_query, scene, mode, ids)
         return True
 

@@ -584,19 +584,21 @@ class BoardRenderer:
         )
         return key, rgba, badges
 
-    def sync_overlay(self, state, *, selected, masks, trays, labels=True, terrain=True, selected_terrain=""):
+    def sync_overlay(self, state, *, selected, masks, trays, labels=True, terrain=True, selected_terrain="",
+                     synchronous=False):
         """Return (updated, overlay_rgba_or_None); updates self.badges in lockstep."""
         key = self.overlay_key(
             state, selected=selected, masks=masks, trays=trays,
             labels=labels, terrain=terrain, selected_terrain=selected_terrain,
         )
-        if not state.playing:
+        synchronous = synchronous or not state.playing
+        if synchronous:
             # In-flight work predates the synchronous display state.
             self._pending_overlay = self._in_flight_key = None
         if key == self._overlay_key:
             return False, None
         size = state.current.frame.shape[1::-1]
-        if not state.playing:
+        if synchronous:
             self._overlay_key = key
             rgba, badges = _bake_static_overlay(
                 state, size, selected=selected, masks=masks, trays=trays,

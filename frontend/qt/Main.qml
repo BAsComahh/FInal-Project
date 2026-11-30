@@ -19,11 +19,14 @@ ApplicationWindow {
     readonly property bool terrainMode: !window.table && !window.live && flowKind === "terrain"
     readonly property bool recoveryRectMode: window.live && flowKind === "recovery" && flow.state.tool === "Rectangle" && !flow.state.busy
     readonly property bool recoveryQuadMode: window.live && flowKind === "recovery" && flow.state.tool === "Quad" && !flow.state.busy
-    readonly property bool modalOpen: resetDialog.visible || armyFile.visible || registrationFile.visible || terrainDialogs.formOpen
+    readonly property bool modalOpen: resetDialog.visible || armyFile.visible || registrationFile.visible
+                                      || terrainDialogs.formOpen || workflowControls.offlineSpeedPopupOpen
     readonly property bool textInputActive: activeFocusItem instanceof TextInput || activeFocusItem instanceof TextEdit
+    readonly property bool offlineTimelineKeys: s.offline && window.live && window.flowKind === "live"
+                                                 && !window.modalOpen && !window.textInputActive && !workflowControls.offlineScrubbing
     readonly property bool tableDimensions: window.table && s.tableMode === "dimensions"
     readonly property bool liveProfileOpen: window.live && window.flowKind === "live" && Boolean(flow.state.profileOpen)
-    readonly property bool liveUncertaintyOpen: window.live && window.flowKind === "live" && !flow.state.profileOpen && ui.uncertainty.count > 0
+    readonly property bool liveUncertaintyOpen: !s.offline && window.live && window.flowKind === "live" && !flow.state.profileOpen && ui.uncertainty.count > 0
     readonly property bool liveSideOpen: liveProfileOpen || liveUncertaintyOpen
     readonly property real liveSideWidth: liveProfileOpen
         ? (window.width < 1000 ? 276 : 304)
@@ -1244,5 +1247,9 @@ ApplicationWindow {
     Shortcut { sequences: ["Right", "D"]; enabled: window.flowKind === "replay" && !window.modalOpen && !window.textInputActive; onActivated: flow.action("next") }
     Shortcut { sequences: [StandardKey.Undo]; enabled: window.recoveryQuadMode && !window.modalOpen && !window.textInputActive; onActivated: flow.undoRecoveryVertex() }
     Shortcut { sequence: "Escape"; enabled: window.live && !window.modalOpen && !window.textInputActive; onActivated: flow.state.profileOpen ? flow.closeProfile() : ui.escapeLive() }
-    Shortcut { sequences: ["Q", "Space"]; enabled: window.live && window.flowKind === "live" && !window.modalOpen && !window.textInputActive; onActivated: ui.clearSelection() }
+    Shortcut { sequences: ["Q", "Space"]; enabled: !s.offline && window.live && window.flowKind === "live" && !window.modalOpen && !window.textInputActive; onActivated: ui.clearSelection() }
+    Shortcut { sequence: "Space"; enabled: window.offlineTimelineKeys; onActivated: ui.toggleOfflinePlayback() }
+    Shortcut { sequence: "Left"; enabled: window.offlineTimelineKeys; onActivated: ui.stepOffline(-5.0) }
+    Shortcut { sequence: "Right"; enabled: window.offlineTimelineKeys; onActivated: ui.stepOffline(5.0) }
+    Shortcut { sequence: "Q"; enabled: window.offlineTimelineKeys; onActivated: ui.clearSelection() }
 }

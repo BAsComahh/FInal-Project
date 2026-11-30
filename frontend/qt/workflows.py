@@ -348,6 +348,8 @@ class Workflows(QObject):
             return
         if self.bridge.offline:
             if tool == "replay":
+                if self.match.playing:
+                    self.match.pause()
                 self.bridge.live.done()
                 self.refresh(self.match.replay.open())
             return

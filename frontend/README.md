@@ -32,7 +32,7 @@ conda run --no-capture-output -n sam3-demo python -m frontend.qt inputs/Ja5-2RIO
 
 界面确认桌角和物理尺寸，预填 72×48 英寸。托盘搜索固定 adaptive。稳定时复用矩形，重拟合时质心位移超过托盘短边 50% 则直接完整搜索。其余先用旧框拟合，失败时完整回退。追踪调度默认间隔 1 秒，worker 在可提交时处理最新未消费源帧。`--inference-fps` 可调整上限，`--tracker` 选择后端，`--tracker-model` 覆盖该后端权重。
 
-试运行设置见 `application/config.py`。持续缺失门槛为 10 秒，EdgeTAM 单次自动恢复采用相似度 0.70／分差 0.10。实时 facing 默认停用。托盘稳定复用要求质心移动不超过短边的 5%，且原图 mask IoU 至少为 0.90。动作记录的启动阈值为 10 mm／10°，停稳阈值为 4 mm／4°，停稳时间为 5 秒。
+试运行设置见 `application/config.py`。持续缺失门槛为 10 秒，EdgeTAM 单次自动恢复采用相似度 0.70／分差 0.10。实时 facing 默认停用。托盘稳定复用要求质心移动不超过短边的 5%，且原图 mask IoU 至少为 0.90。动作记录的启动阈值为 30 mm／30°，停稳阈值为 4 mm／4°，停稳时间为 5 秒。
 
 ## UI 重构设计与 Qt 接入（D33／D34）
 
@@ -142,8 +142,8 @@ context = read_history_context("outputs/sam3_registration/frame_.../history.sqli
 H03 将有效局部观测整理为独立的平移与旋转事件，两者允许同时发生、各自停稳结束。修改 [config.py](../application/config.py) 后重启生效：
 
 ```python
-MOTION_POSITION_TOLERANCE_MM = 10.0
-MOTION_ROTATION_TOLERANCE_DEG = 10.0
+MOTION_POSITION_TOLERANCE_MM = 30.0
+MOTION_ROTATION_TOLERANCE_DEG = 30.0
 MOTION_SETTLE_SECONDS = 5.0
 MOTION_POSITION_SETTLE_MM = 4.0
 MOTION_ROTATION_SETTLE_DEG = 4.0
@@ -167,7 +167,7 @@ segment = read_event_history(history_path, events[0]["event_id"]) if events else
 
 ## 离线结果查看
 
-以 `python -m frontend.qt VIDEO --offline RESULT_DIRECTORY` 打开已处理结果。原棋盘的 **Timeline** 按源视频秒拖动，界面标出实际显示的采样点，未跑完的尾段仍可定位并明确提示。**History** 继续按动作切步。可切换 Masks／Trays／Labels，Distance 只用本采样点的有效托盘。此入口只读，不运行模型。批处理方法见[应用说明](../application/README.md#offline-results)。
+以 `python -m frontend.qt VIDEO --offline RESULT_DIRECTORY` 打开已处理结果。**Timeline** 连续播放源视频，叠加最近一份 1 Hz 观测，同时标出视频帧和观测帧。**Space** 播放／暂停，速度可选 **0.5×–4×**，**←/→** 向前后跳 5 秒，也可拖动进度条。未处理的尾段仍可定位并有提示。打开 **History** 会暂停 Timeline，随后按离散动作步骤切换。可切换 Masks／Trays／Labels，隐藏 Trays 时 Distance 仍使用当前观测的有效托盘。入口只读且不加载模型。批处理方法见[应用说明](../application/README.md#offline-results)。
 
 ## 历史棋盘回放
 

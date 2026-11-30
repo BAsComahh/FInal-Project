@@ -121,7 +121,7 @@ class MatchBridge(QObject):
                            "Automatic table boundary detection failed. Click four table corners manually.")
             self._local_revision += 1
         state = self.match.snapshot()
-        if self.flow.kind(state) != "replay":
+        if not self.offline and self.flow.kind(state) != "replay":
             overlay_done, overlay_rgba = self.renderer.poll_overlay(state.source_ref.generation)
             if overlay_done:
                 self.images.publish(overlay_rgba, kind="overlay")
@@ -140,7 +140,8 @@ class MatchBridge(QObject):
         self._snapshot = state
         self._published_key = key
         self.flow.publish(state, calibration)
-        uncertainty = self.live.uncertainty(state)
+        uncertainty = (dict(rowsA=[], rowsB=[], count=0, showFacing=False)
+                       if self.offline else self.live.uncertainty(state))
         if uncertainty != self._uncertainty:
             self._uncertainty = uncertainty
             self.uncertaintyChanged.emit()
@@ -149,6 +150,9 @@ class MatchBridge(QObject):
         target = self.live.object_id(state, self.live.target_id) if live else None
         queries = self.match.geometry if live and self.flow.kind(state) == "live" and self.live.tool != "select" else None
         flow_kind = self.flow.kind(state)
+        if self.offline and queries is not None:
+            # Seeks also publish directly, without an intervening match tick.
+            queries.tick()
 
         in_replay = flow_kind == "replay"
         if in_replay:
@@ -165,7 +169,7 @@ class MatchBridge(QObject):
                 self.match.present(state.source_ref)
             self._video_key = video_key
             self._image_revision += 1
-        # Same displayed frame; keep the latest masks/bindings for hit tests (registration never changes frame).
+        # Hit tests use the shown observation, which can update independently of the video image.
         self._shown = state
 
         if in_replay:
@@ -179,10 +183,10 @@ class MatchBridge(QObject):
             else self.renderer.badges if (self._has_overlay and (not live or flow_kind in ("live", "recovery", "debug")))
             else []
         )
-        if active_badges != self._badges:
+        badges_changed = active_badges != self._badges
+        if badges_changed:
             self._badges = active_badges
             self.live.set_badges(active_badges)
-            self.badgesChanged.emit()
 
         if state.units.types is not self._catalog_types:
             self._catalog_types = state.units.types
@@ -239,6 +243,9 @@ class MatchBridge(QObject):
         self._view = dict(
             stage=state.stage,
             offline=self.offline,
+            offlinePlaying=self.offline and state.playing,
+            offlineSpeed=self.match.speed if self.offline else 1.0,
+            offlineSpeeds=list(self.match.speeds) if self.offline else [],
             offlineDuration=self.match.duration if self.offline else 0,
             offlinePosition=self.match.offline_position if self.offline else 0,
             offlineObservation=state.note if self.offline else "",
@@ -311,6 +318,8 @@ class MatchBridge(QObject):
             inputsFolder=self._inputs_folder,
             archivesFolder=self._archives_folder,
         )
+        if badges_changed:
+            self.badgesChanged.emit()
         if console_changed:
             self.consoleChanged.emit()
         self.changed.emit()
@@ -324,6 +333,7 @@ class MatchBridge(QObject):
             labels=self.show_labels,
             terrain=self.show_terrain,
             selected_terrain=self.flow.selected_terrain_id,
+            synchronous=self.offline,
         )
         if overlay_updated:
             self.images.publish(overlay_rgba, kind="overlay")
@@ -845,6 +855,34 @@ class MatchBridge(QObject):
     def seekOffline(self, seconds):
         if self.offline and not self._closed:
             self.refresh_view(self.match.seek(seconds))
+
+    @Slot()
+    def toggleOfflinePlayback(self):
+        if self.offline and not self._closed:
+            self.refresh_view(self.match.toggle_playback())
+
+    @Slot()
+    def pauseOfflinePlayback(self):
+        if self.offline and not self._closed:
+            self.refresh_view(self.match.pause())
+
+    @Slot(float, bool)
+    def finishOfflineScrub(self, seconds, resume):
+        if self.offline and not self._closed:
+            receipt = self.match.seek(seconds)
+            if resume and receipt.status == "accepted":
+                receipt = self.match.play(restart_at_end=False)
+            self.refresh_view(receipt)
+
+    @Slot(float)
+    def setOfflineSpeed(self, speed):
+        if self.offline and not self._closed:
+            self.refresh_view(self.match.set_speed(speed))
+
+    @Slot(float)
+    def stepOffline(self, seconds):
+        if self.offline and not self._closed:
+            self.refresh_view(self.match.step(seconds))
 
     @Slot(str, bool)
     def setOverlay(self, overlay, enabled):
