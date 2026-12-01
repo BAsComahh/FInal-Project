@@ -239,3 +239,23 @@ outside-sandbox runs on the RX 7900 XT; do not infer that the app is running on
 CPU or that the driver is broken from the sandbox error alone. Label deliberate
 CPU checks as such. Stop and notify the user before switching to desktop
 computer use, and wait for their response before operating the desktop.
+
+## Multi-agent delegation guardrails
+
+When running concurrent Codex subagents (`max_jobs_per_account > 1`), allow at
+most **one** `access=edit` worker writing to the same workspace at a time to
+avoid file overwrites and `.git/index.lock` conflicts. Use additional parallel
+slots only for `access=read` audits/research, remote ICF runs, or isolated
+worktrees. For long background jobs (5+ minutes), prefer `schedule` wakeups
+over repeated short `subagent_wait` polling to conserve coordinator tokens.
+
+Before substantial algorithm changes, cross-module architectural edits, archive
+or contract changes, or large ICF runs, submit the coordinator's draft plan to
+an independent read-only Plan Approver (`runtime="codex"`,
+`model="gpt-6.2-astra"`, `effort="high"`, `access="read"`). Provide objective
+requirements, target file paths, empirical evidence, and the draft plan; require
+the approver to verify premises against the repository, construct concrete
+counterexamples, and issue `APPROVE`, `REVISE`, or `REJECT` (at most 2 rounds).
+Skip pre-implementation approval for trivial UI copy, obvious small fixes, and
+pure doc sync.
+
