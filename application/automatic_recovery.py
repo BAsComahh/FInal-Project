@@ -8,6 +8,15 @@ from time import perf_counter
 from . import config
 
 
+def _search_diagnostics(row):
+    diagnostics = {key: row.get(key) for key in ("scores", "top_two_margin", "reason", "candidate_id", "candidate_ids")}
+    diagnostics.update({key: row[key] for key in (
+        "raw_candidate_count", "eligible_count", "occupied_filtered_count", "aligned_scores",
+        "aligned_candidate_ids", "aligned_top_two_margin", "aligned_reason",
+    ) if key in row})
+    return diagnostics
+
+
 class AutomaticRecovery:
     def __init__(self, session):
         self._session = session
@@ -23,18 +32,23 @@ class AutomaticRecovery:
         if state is not None:
             changed = (state.recovery_phase, state.recovery_note) != (phase, note)
             state.recovery_phase, state.recovery_note = phase, note
-            if changed and self._session.data.reference_folder is not None:
-                entry = {"unit_id": uid, "phase": phase, "reason": note,
-                         "source": self._session.source.metadata(), "generation": self._session.generation,
-                         "observation": self._session.data.current.prediction_metadata,
-                         "diagnostics": self.records.get(uid, {}).get("diagnostics")}
-                try:
-                    path = Path(self._session.data.reference_folder) / "automatic_recovery.jsonl"
-                    with path.open("a", encoding="utf-8") as stream:
-                        stream.write(json.dumps(entry, ensure_ascii=False) + "\n")
-                except OSError as error:
-                    print(f"Automatic recovery log could not be written: {error}", flush=True)
+            if changed:
+                self._log(uid, phase, note, self.records.get(uid, {}).get("diagnostics"))
         self._session.mark_changed()
+
+    def _log(self, uid, phase, note, diagnostics):
+        session = self._session
+        if session.data.reference_folder is None:
+            return
+        entry = {"unit_id": uid, "phase": phase, "reason": note,
+                 "source": session.source.metadata(), "generation": session.generation,
+                 "observation": session.data.current.prediction_metadata, "diagnostics": diagnostics}
+        try:
+            path = Path(session.data.reference_folder) / "automatic_recovery.jsonl"
+            with path.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        except OSError as error:
+            print(f"Automatic recovery log could not be written: {error}", flush=True)
 
     def observe(self):
         data = self._session.data
@@ -110,8 +124,7 @@ class AutomaticRecovery:
             self.records[uid] = {"candidate": candidate,
                                  "preview": {"prediction": candidate.prediction, "metadata": deepcopy(request["metadata"])}
                                  if candidate is not None else None,
-                                 "diagnostics": {key: row.get(key) for key in ("scores", "top_two_margin", "reason",
-                                                                             "candidate_id", "candidate_ids")}}
+                                 "diagnostics": _search_diagnostics(row)}
             self._phase(uid, "review" if candidate is not None else "manual",
                         str(error) if error is not None else row.get("reason", "Automatic search could not recover this unit"))
         for uid, decision in decisions.items():
@@ -211,6 +224,7 @@ class AutomaticRecovery:
                     session.trays.attempts.update(request.get("tray_attempts") or {})
                     session.prediction_raw_frame = request.get("raw_frame")
                     session._geometry_visible.update(session._visible_geometry_ids() & {obj})
+                    self._log(row["unit_id"], None, row["reason"], _search_diagnostics(row))
                     continue
                 except Exception as accept_error:
                     failure = accept_error

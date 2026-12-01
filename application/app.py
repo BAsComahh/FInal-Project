@@ -18,13 +18,13 @@ from .contracts import (command, CommandReceipt, FrameRef, MatchSnapshot, BoardS
 
 class MatchApplication:
     def __init__(self, video, *, units=None, calibration=None, board_size_in=None, registration_archive=None,
-                 registration_source_proof=None, **options):
+                 registration_source_proof=None, memory_gate_mode="nominal", **options):
         data = GameData()
         configure_board(data, calibration, board_size_in)
         data.units = UnitRoster.load(units if units is not None else DEFAULT_UNITS)
         if units is None or Path(units).resolve() == DEFAULT_UNITS:
             data.units = data.units.with_list("A", data.units.payload, source=str(DEFAULT_UNITS))
-        self._session = MatchSession(video, data, sample=self.sample, **options)
+        self._session = MatchSession(video, data, sample=self.sample, memory_gate_mode=memory_gate_mode, **options)
         self.registration = self._session.registration
         self.calibration = self._session.calibration
         self.recovery = self._session.recovery

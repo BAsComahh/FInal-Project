@@ -20,8 +20,8 @@ from .tray_worker import TrayWorker
 class MatchSession:
     def __init__(self, video, data, *, sample, model_id="facebook/sam3", device=None, start=0, seconds=None,
                  inference_fps=config.DEFAULT_INFERENCE_FPS, output_dir=None,
-                 profile=False, tray_search=config.DEFAULT_TRAY_SEARCH, tracker=config.DEFAULT_TRACKER, tracker_model=None, tracker_cache=None,
-                 offline_sampling=False):
+                 profile=False, timing_dir=None, tray_search=config.DEFAULT_TRAY_SEARCH, tracker=config.DEFAULT_TRACKER,
+                 tracker_model=None, tracker_cache=None, offline_sampling=False, memory_gate_mode="nominal"):
         if seconds is not None and (seconds <= 0 or not np.isfinite(seconds)):
             raise ValueError("seconds must be positive")
         if inference_fps is not None and (inference_fps <= 0 or not np.isfinite(inference_fps)):
@@ -34,8 +34,9 @@ class MatchSession:
         self.data.motion_recorder = MotionRecorder(**config.MOTION_PARAMETERS)
         self.output_dir = Path(output_dir) if output_dir is not None else config.DEFAULT_OUTPUT_DIR
         self._fault_file = open_fault_log(self.output_dir)
-        self.worker = TaskWorker(model_id, device, profile=profile, tray_search=tray_search,
-                                 tracker=tracker, tracker_model=tracker_model, tracker_cache=tracker_cache)
+        self.worker = TaskWorker(model_id, device, profile=profile, timing_dir=timing_dir, tray_search=tray_search,
+                                 tracker=tracker, tracker_model=tracker_model, tracker_cache=tracker_cache,
+                                 memory_gate_mode=memory_gate_mode)
         self.trays = TrayWorker(tray_search, self.worker.tray_stability)
         self.worker.submit("load", generation=0)
         self.source = None
@@ -327,6 +328,7 @@ class MatchSession:
         elif self.pending_play and not self.worker.tracker_initialized and not self.model_failed:
             self.worker.submit("start_tracker", frame=self.data.current.prediction_frame, metadata=self.data.current.prediction_metadata,
                                prediction=self.data.current.prediction, generation=self.generation, raw_frame=self.prediction_raw_frame,
+                               registration_homography=self.data.board.homography,
                                previous_trays={**self.data.current.prediction.get("trays", {}), **self.trays.attempts})
         elif not self.model_failed and self._needs_facing_task() and (ready := self.trays.take_ready()) is not None:
             request, prediction, error = ready

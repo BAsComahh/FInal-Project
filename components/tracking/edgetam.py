@@ -13,10 +13,28 @@ from pathlib import Path
 
 import numpy as np
 
+from components.homography import transform_points
 from components.torch_runtime import bind_cuda_device, default_device, resolve_device
 from . import enable_tracking_dependencies
 from .inputs import source_index, validate_frame_bgr
 from .hf_session import configure_video_session, prune_video_session
+
+
+_ABSENT = object()
+MEMORY_GATE_MODES = ("nominal", "seed", "off")
+
+
+def validate_memory_gate_mode(mode):
+    if mode not in MEMORY_GATE_MODES:
+        raise ValueError("memory_gate_mode must be nominal, seed or off")
+
+
+def _restore_frame_entries(entries, index):
+    for records, value in entries:
+        if value is _ABSENT:
+            records.pop(index, None)
+        else:
+            records[index] = value
 
 
 _MODEL_ID = "yonigozlan/EdgeTAM-hf"
@@ -290,8 +308,45 @@ class EdgeTamTracker:
         self.source_frame = None
         self._image_shape = None
         self._last_frame = None
+        self._registration_homography = None
+        self._registration_seeds = {}
+        self._seed_pixel_areas = {}
 
-    def _infer(self, frame, session, object_ids, index, source_frame):
+    def transfer_registration_seeds(self, previous, homography):
+        """Activate registration references in a successfully initialized B08 tracker."""
+        self._registration_homography = registration = previous._registration_homography
+        self._registration_seeds = seeds = previous._registration_seeds.copy()
+        self._seed_pixel_areas = {}
+        if registration is None or homography is None:
+            return
+        mapping = np.asarray(homography["matrix"]) @ registration["inverse_matrix"]
+        if not np.isfinite(mapping).all() or mapping[2, 2] == 0:
+            return
+        mapping = mapping / mapping[2, 2]
+        if not np.allclose(mapping[2, :2], 0, atol=1e-12):
+            return
+        width, height = homography["output_size"]
+        candidates = set(self.object_ids) | set(self._recoverable_ids)
+        if (np.allclose(mapping, np.eye(3), atol=1e-5)
+                and (width, height) == registration["output_size"]):
+            self._seed_pixel_areas = {obj: seeds[obj][0] for obj in candidates if obj in seeds}
+            return
+        scale = abs(float(np.linalg.det(mapping[:2, :2])))
+        if not np.isfinite(scale) or scale <= 0:
+            return
+        for obj in candidates:
+            if obj not in seeds:
+                continue
+            area, (x0, y0, x1, y1) = seeds[obj]
+            try:
+                corners = transform_points([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], mapping)
+            except ValueError:
+                continue
+            if (corners > 0).all() and (corners < (width - 1, height - 1)).all():
+                self._seed_pixel_areas[obj] = area * scale
+
+    def _infer(self, frame, session, object_ids, index, source_frame, *,
+               apply_non_overlapping_constraints=True, prune=True):
         from contextlib import nullcontext
         import torch
         from torch.nn.attention import SDPBackend, sdpa_kernel
@@ -323,7 +378,7 @@ class EdgeTamTracker:
                 order = [output_ids.index(obj_id) for obj_id in object_ids]
                 masks = self.processor.post_process_masks(
                     [outputs.pred_masks], original_sizes=inputs.original_sizes, binarize=True,
-                    apply_non_overlapping_constraints=True,
+                    apply_non_overlapping_constraints=apply_non_overlapping_constraints,
                 )[0]
                 if tuple(masks.shape) != (len(object_ids), 1, *frame.shape[:2]):
                     raise RuntimeError(f"EdgeTAM returned unexpected mask shape {tuple(masks.shape)}")
@@ -338,14 +393,16 @@ class EdgeTamTracker:
                     if logits.numel() != len(object_ids):
                         raise RuntimeError("EdgeTAM returned inconsistent object presence scores")
                     prediction["object_score_logits"] = logits[order].detach().float().cpu().tolist()
-                prune_video_session(session, self.model, index)
+                if prune:
+                    prune_video_session(session, self.model, index)
             return prediction
         finally:
             if layer0_cache is not None:
                 layer0_cache.clear()
                 self.model._edgetam_layer0_cache = None
 
-    def initialize(self, frame, object_ids, masks, *, source_frame=None, recoverable_ids=()):
+    def initialize(self, frame, object_ids, masks, *, source_frame=None, recoverable_ids=(),
+                   registration_homography=None):
         """Memorize registered masks and retain seedless B08 IDs for recovery."""
         validate_frame_bgr(frame, "EdgeTAM")
         object_ids = list(object_ids)
@@ -363,6 +420,19 @@ class EdgeTamTracker:
         import torch
 
         self.reset()
+        registration_seeds = {}
+        if registration_homography is not None:
+            registration_homography = {
+                "matrix": np.array(registration_homography["matrix"], copy=True),
+                "inverse_matrix": np.array(registration_homography["inverse_matrix"], copy=True),
+                "output_size": tuple(registration_homography["output_size"]),
+            }
+            for obj, mask in zip(object_ids, masks):
+                y, x = np.nonzero(mask)
+                if x.size:
+                    registration_seeds[obj] = (
+                        float(np.count_nonzero(mask)), (int(x.min()), int(y.min()), int(x.max()), int(y.max())),
+                    )
         bind_cuda_device(self.device)
         state_device = (
             resolve_device(self.device)
@@ -385,6 +455,9 @@ class EdgeTamTracker:
             prediction = self._infer(frame, session, object_ids, 0, source_frame)
         self.session, self.object_ids = session, object_ids
         self._recoverable_ids = frozenset(recoverable_ids)
+        self._registration_homography = registration_homography
+        self._registration_seeds = registration_seeds
+        self._seed_pixel_areas = {obj: area for obj, (area, _) in registration_seeds.items()}
         self.index, self.source_frame, self._image_shape = 0, source_frame, frame.shape[:2]
         self._last_frame = frame.copy()
         return prediction
@@ -420,54 +493,102 @@ class EdgeTamTracker:
         )
         return self._infer(frame, self.session, self.object_ids, self.index, source_frame)
 
-    def update_mask(self, frame, object_id, mask, *, source_frame=None, on_consumed=None):
-        """Apply a recovered mask. Notify the caller after validation, before mutating the main session."""
+    def update_mask(self, frame, object_id, mask, *, source_frame=None, on_consumed=None,
+                    protected_mask=None, memory_presence_preserved=None):
+        """Apply a recovered mask, isolating a same-frame edit from other objects."""
         source_frame, index = self._edit_frame(frame, source_frame)
         if (isinstance(object_id, (bool, np.bool_)) or not isinstance(object_id, Integral)
                 or (object_id not in self.object_ids and object_id not in self._recoverable_ids)
                 or not isinstance(mask, np.ndarray) or mask.dtype != np.bool_
                 or mask.shape != frame.shape[:2] or not mask.any()):
             raise ValueError("Recovery requires a registered object ID and a nonempty mask")
+        same_frame = index == self.index
+        if same_frame and protected_mask is not None and (
+                not isinstance(protected_mask, np.ndarray) or protected_mask.dtype != np.bool_
+                or protected_mask.shape != frame.shape[:2]):
+            raise ValueError("Protected recovery pixels require a bool mask matching the frame")
         session = self.session
         new_object = object_id not in self.object_ids
         object_ids = [*self.object_ids, object_id] if new_object else self.object_ids
+        unrelated, target_entries = {}, []
+        obj_idx = None if new_object else session.obj_id_to_idx(object_id)
+        if same_frame:
+            # AGENTS.md SAM policy: project-owned Transformers 5.18.0 adaptation.
+            # The public Meta and HF APIs do not guarantee these transaction semantics.
+            pending = session.obj_with_new_inputs.copy()
+            for other_id in self.object_ids:
+                if other_id != object_id:
+                    other_idx = session.obj_id_to_idx(other_id)
+                    non_cond = session.output_dict_per_obj[other_idx]["non_cond_frame_outputs"]
+                    tracked = session.frames_tracked_per_obj[other_idx]
+                    unrelated[other_id] = [(records, records.get(index, _ABSENT)) for records in (non_cond, tracked)]
+            if not new_object:
+                outputs = session.output_dict_per_obj[obj_idx]
+                target_entries = [(records, records.get(index, _ABSENT)) for records in (
+                    outputs["cond_frame_outputs"], outputs["non_cond_frame_outputs"],
+                    session.frames_tracked_per_obj[obj_idx], session.mask_inputs_per_obj[obj_idx],
+                    session.point_inputs_per_obj[obj_idx],
+                )]
         if on_consumed is not None:
             on_consumed()
+        succeeded = False
         try:
             if not new_object:
-                obj_idx = session.obj_id_to_idx(object_id)
                 session.frames_tracked_per_obj[obj_idx].pop(index, None)
                 session.output_dict_per_obj[obj_idx]["non_cond_frame_outputs"].pop(index, None)
             self.processor.add_inputs_to_inference_session(
                 inference_session=session, frame_idx=index, obj_ids=[object_id],
                 input_masks=[mask], original_size=frame.shape[:2],
             )
-            prediction = self._infer(frame, session, object_ids, index, source_frame)
-            if new_object:
-                if not prediction["masks"][-1].any():
-                    raise ValueError("Recovered object produced no current mask")
-                self.object_ids = object_ids
+            prediction = self._infer(
+                frame, session, object_ids, index, source_frame,
+                # The accepted observation supplies occupancy for a Live correction.
+                apply_non_overlapping_constraints=not same_frame or protected_mask is None,
+                prune=not same_frame,
+            )
+            if same_frame:
+                target = object_ids.index(object_id)
+                final_target_mask = prediction["masks"][target]
+                if protected_mask is not None:
+                    final_target_mask = final_target_mask & ~protected_mask
+                if not final_target_mask.any():
+                    raise ValueError("Recovered mask overlaps frozen tracked units with no unoccupied pixels left")
+                prediction["masks"][target] = final_target_mask
+            elif new_object and not prediction["masks"][-1].any():
+                raise ValueError("Recovered object produced no current mask")
+            self.object_ids = object_ids
+            succeeded = True
             return prediction
         except Exception:
-            if new_object and object_id in session.obj_ids:
+            if new_object and object_id in session._obj_id_to_idx:
                 # Transformers 5.18 has no remove-object API. Undo just the newly appended slot.
                 obj_idx = session._obj_id_to_idx.pop(object_id)
-                session._obj_idx_to_id.pop(obj_idx)
-                session.obj_ids.remove(object_id)
+                session._obj_idx_to_id.pop(obj_idx, None)
+                session.obj_ids = list(session._obj_id_to_idx)
                 if object_id in session.obj_with_new_inputs:
                     session.obj_with_new_inputs.remove(object_id)
                 for records in (session.point_inputs_per_obj, session.mask_inputs_per_obj,
                                 session.output_dict_per_obj, session.frames_tracked_per_obj):
-                    records.pop(obj_idx)
+                    records.pop(obj_idx, None)
+            elif same_frame:
+                _restore_frame_entries(target_entries, index)
             raise
         finally:
-            # A failed forward may already have consumed this frame/cache index.
-            # Reserve it; never reset unrelated objects or reuse it for a new image.
-            self.index, self.source_frame = index, source_frame
-            self._last_frame = frame.copy()
+            if same_frame:
+                session.obj_with_new_inputs = [obj for obj in pending if obj != object_id or not succeeded]
+                for other_id, entries in unrelated.items():
+                    _restore_frame_entries(entries, index)
+                    if memory_presence_preserved is not None:
+                        non_cond, previous = entries[0]
+                        memory_presence_preserved[str(other_id)] = (index in non_cond) == (previous is not _ABSENT)
+            else:
+                # A failed forward may already have consumed a new frame/cache index.
+                self.index, self.source_frame = index, source_frame
+                self._last_frame = frame.copy()
 
-    def propagate(self, frame, *, source_frame=None, tray_pixel_areas=None):
-        """Consume a later frame, optionally filtering Live memory by tray area."""
+    def propagate(self, frame, *, source_frame=None, tray_pixel_areas=None, memory_gate_mode="nominal"):
+        """Consume a later frame and apply the selected non-conditioning memory gate."""
+        validate_memory_gate_mode(memory_gate_mode)
         if self.session is None:
             raise ValueError("Initialize EdgeTAM with registered masks before propagation")
         validate_frame_bgr(frame, "EdgeTAM")
@@ -480,14 +601,26 @@ class EdgeTamTracker:
             # Dense indices describe processed frames, including when sampling a video.
             index = self.index + 1
             prediction = self._infer(frame, self.session, self.object_ids, index, source_frame)
-            if tray_pixel_areas:
-                for obj, mask in zip(prediction["object_ids"], prediction["masks"]):
-                    expected = tray_pixel_areas.get(obj, 0)
-                    if np.isfinite(expected) and expected > 0 and not 0.85 <= np.count_nonzero(mask) / expected <= 1.35:
+            areas = self._seed_pixel_areas if memory_gate_mode == "seed" else (tray_pixel_areas or {})
+            memory_gate = {}
+            for obj, mask in zip(prediction["object_ids"], prediction["masks"]):
+                area = int(np.count_nonzero(mask))
+                expected = areas.get(obj)
+                provenance, denominator, ratio, kept = "bypass", None, None, True
+                if memory_gate_mode == "off":
+                    provenance = "off"
+                elif expected is not None and np.isfinite(expected) and expected > 0:
+                    provenance, denominator = memory_gate_mode, float(expected)
+                    ratio = area / denominator
+                    if not 0.85 <= ratio <= 1.35:
                         outputs = self.session.output_dict_per_obj[self.session.obj_id_to_idx(obj)]
                         if index not in outputs["cond_frame_outputs"]:
                             # HF 5.18 stores both spatial features and pointers in this entry.
                             outputs["non_cond_frame_outputs"].pop(index, None)
+                            kept = False
+                memory_gate[str(obj)] = {"area": area, "denominator": denominator, "provenance": provenance,
+                                         "ratio": ratio, "kept": kept}
+            prediction["memory_gate"] = memory_gate
         except Exception:
             # An interrupted official forward may have partially updated the session.
             self.reset()

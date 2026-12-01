@@ -95,8 +95,14 @@ def _align_inconclusive(extractor, ids, rows, reference_images, candidate_images
                                and _passes_scores(row, similarity, margin) and row["candidate_ids"][0] not in eligible)
     if not attempts:
         return rows
+    attempted_rows = [row for row in rows if row["unit_id"] in attempts]
+    for row in attempted_rows:
+        row.update(aligned_scores=[], aligned_candidate_ids=[], aligned_top_two_margin=None,
+                   aligned_reason="2D alignment failed")
     scores = _aligned_cosines(extractor, reference_images, [candidate_images[i] for i in eligible])
     if scores is None:
+        for row in attempted_rows:
+            row["aligned_reason"] = "Unable to estimate a required alignment axis"
         return rows
     aligned = _gate_rankings(rank_similarities(ids, scores)["rankings"], eligible, masks, similarity, margin)
     raw_claims = [(row["unit_id"], masks[row["candidate_id"]]) for row in rows
@@ -104,11 +110,19 @@ def _align_inconclusive(extractor, ids, rows, reference_images, candidate_images
     result = rows.copy()
     for index, alternative in enumerate(aligned):
         uid = alternative["unit_id"]
-        if uid not in attempts or not alternative["automatic"]:
+        if uid not in attempts:
             continue
-        mask = masks[alternative["candidate_id"]]
-        if not any(other != uid and masks_overlap(mask, claim) for other, claim in raw_claims):
-            result[index] = {**alternative, "reason": "Automatic match (2D aligned)", "aligned": True}
+        diagnostics = {"aligned_scores": alternative["scores"][:5],
+                       "aligned_candidate_ids": alternative["candidate_ids"][:5],
+                       "aligned_top_two_margin": alternative["top_two_margin"],
+                       "aligned_reason": alternative["reason"]}
+        if alternative["automatic"]:
+            mask = masks[alternative["candidate_id"]]
+            if any(other != uid and masks_overlap(mask, claim) for other, claim in raw_claims):
+                diagnostics["aligned_reason"] = "Competing raw missing instance"
+            else:
+                result[index] = {**alternative, "reason": "Automatic match (2D aligned)", "aligned": True}
+        result[index].update(diagnostics)
     return result
 
 
@@ -163,6 +177,9 @@ class AutomaticRecoveryEngine:
             raise ValueError("Automatic search cancelled")
         raw_references = np.asarray([self._references[available[uid][0]] for uid in ids])
         rows = decide_matches(ids, raw_references, vectors, masks, occupied, similarity=similarity, margin=margin)
+        eligible_count = len(rows[0]["candidate_ids"]) if rows else 0
+        counts = {"raw_candidate_count": len(detection["masks"]), "eligible_count": eligible_count,
+                  "occupied_filtered_count": len(masks) - eligible_count}
         if alignment_targets:
             try:
                 rows = _align_inconclusive(self.extractor, ids, rows, [available[uid][1] for uid in ids],
@@ -173,5 +190,5 @@ class AutomaticRecoveryEngine:
         if cancelled.is_set():
             raise ValueError("Automatic search cancelled")
         for target, row in zip(targets, rows):
-            row["object_id"] = target["object_id"]
-        return {"rows": rows, "masks": masks, "raw_candidate_count": len(detection["masks"])}
+            row.update(object_id=target["object_id"], **counts)
+        return {"rows": rows, "masks": masks, **counts}

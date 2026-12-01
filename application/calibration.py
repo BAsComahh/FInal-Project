@@ -229,12 +229,16 @@ class Calibration:
         self._session.trays.invalidate()
         context = self._context
         draft = context["draft"]
-        if self._session.worker.tracker is None:
-            self._session.worker.predictor = request["new_backend"]
+        worker = self._session.worker
+        backend = request["new_backend"]
+        if worker.tracker is None:
+            worker.predictor = backend
         else:
-            self._session.worker.tracker = request["new_backend"]
-        self._session.worker.tracker_initialized = True
-        self._session.worker.tray_context = request["tray_context"]
+            if worker.tracker_name == "edgetam":
+                backend.transfer_registration_seeds(worker.tracker, draft["board"].homography)
+            worker.tracker = backend
+        worker.tracker_initialized = True
+        worker.tray_context = request["tray_context"]
         self._data.board, self._data.rules = draft["board"], draft["rules"]
         self._data.current.frame = self._session._warp_frame(self._session.source.frame)
         self._session.initial_frame = request["raw_frame"]

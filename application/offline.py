@@ -9,6 +9,8 @@ from time import sleep
 
 import numpy as np
 
+from components.tracking.edgetam import MEMORY_GATE_MODES, validate_memory_gate_mode
+
 MANIFEST = "offline.json"
 
 
@@ -84,9 +86,11 @@ def _sample(session, store, root, manifest, second):
     _publish(root, manifest)
 
 
-def run(video, registration, output, *, seconds=300, registration_video_sha256=None, registration_frame=None, **options):
+def run(video, registration, output, *, seconds=300, registration_video_sha256=None, registration_frame=None,
+        memory_gate_mode="nominal", profile=None, **options):
     from .app import MatchApplication
 
+    validate_memory_gate_mode(memory_gate_mode)
     if type(seconds) is not int or seconds <= 0:
         raise ValueError("Offline duration must be a positive number of whole source seconds")
     root = Path(output).resolve()
@@ -96,13 +100,39 @@ def run(video, registration, output, *, seconds=300, registration_video_sha256=N
         raise ValueError("Keep offline output outside the original registration archive")
     if (registration_video_sha256 is None) != (registration_frame is None):
         raise ValueError("Specify both the trusted registration video SHA-256 and frame, or neither")
+    profile_dir = None if profile is None else Path(profile).resolve()
+    if profile_dir is not None:
+        if profile_dir.is_relative_to(archive):
+            raise ValueError("Keep offline profile telemetry outside the original registration archive")
+        if (profile_dir / "run.json").exists() or (profile_dir / "observations.jsonl").exists():
+            raise ValueError("Use a new offline profile directory to avoid mixing telemetry across runs")
     source_proof = None if registration_frame is None else (registration_frame, registration_video_sha256)
     identity = video_identity(video) if source_proof is None else None
     root.mkdir(parents=True)
     (root / "samples").mkdir()
-    match = MatchApplication(video, registration_archive=registration, output_dir=root,
-                             registration_source_proof=source_proof,
-                             offline_sampling=True, tracker="edgetam", **options)
+    profile_reserved = None
+    if profile_dir is not None:
+        profile_dir.mkdir(parents=True, exist_ok=True)
+        run_path = profile_dir / "run.json"
+        try:
+            with run_path.open("xb"):
+                pass
+            profile_reserved = run_path
+        except FileExistsError as error:
+            raise ValueError("Use a new offline profile directory to avoid mixing telemetry across runs") from error
+    try:
+        match = MatchApplication(video, registration_archive=registration, output_dir=root,
+                                 registration_source_proof=source_proof,
+                                  offline_sampling=True, tracker="edgetam", memory_gate_mode=memory_gate_mode,
+                                  timing_dir=profile_dir, **options)
+    except Exception:
+        if profile_reserved is not None:
+            try:
+                if profile_reserved.is_file() and profile_reserved.stat().st_size == 0:
+                    profile_reserved.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
     session = match._session
     store = session.data.history_store
     manifest = None
@@ -159,6 +189,8 @@ def main():
     parser.add_argument("--device", help="Torch device for the batch")
     parser.add_argument("--tracker-model", help="Optional EdgeTAM checkpoint")
     parser.add_argument("--tracker-cache", type=Path)
+    parser.add_argument("--memory-gate", dest="memory_gate_mode", choices=MEMORY_GATE_MODES, default="nominal")
+    parser.add_argument("--profile", type=Path, help="Directory for timing and tracking telemetry")
     parser.add_argument("--segmentor", dest="model_id", default="facebook/sam3")
     args = vars(parser.parse_args())
     try:
