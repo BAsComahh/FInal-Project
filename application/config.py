@@ -20,6 +20,8 @@ AUTO_RECOVERY_PROMPT = "miniature"
 AUTO_RECOVERY_DETECTION_THRESHOLD = 0.30
 # Trial overlap guard for manual/reviewed recovery commits; minor edge contact below this ratio is trimmed.
 RECOVERY_OVERLAP_REJECT_RATIO = 0.20
+# Automatic recovery overlap guard (2026-12-02): trim minor edge contact strictly below this ratio; 0.0 enforces strict 1-px rejection.
+AUTO_RECOVERY_OVERLAP_REJECT_RATIO = 0.20
 
 # Experimental tray-motion event thresholds, measured in geometry-source time.
 MOTION_POSITION_TOLERANCE_MM = 30.0

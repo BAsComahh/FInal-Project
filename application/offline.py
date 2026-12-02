@@ -1,6 +1,7 @@
 """Portable 1 Hz results using the accepted match pipeline and its existing history."""
 import argparse
 from dataclasses import asdict
+from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 from math import floor
@@ -10,6 +11,9 @@ from time import sleep
 import numpy as np
 
 from components.tracking.edgetam import MEMORY_GATE_MODES, validate_memory_gate_mode
+from components.tracking.recovery import validate_overlap_limit
+
+from . import config
 
 MANIFEST = "offline.json"
 
@@ -87,7 +91,9 @@ def _sample(session, store, root, manifest, second):
 
 
 def run(video, registration, output, *, seconds=300, registration_video_sha256=None, registration_frame=None,
-        memory_gate_mode="nominal", profile=None, **options):
+        memory_gate_mode="nominal", auto_recovery_overlap=config.AUTO_RECOVERY_OVERLAP_REJECT_RATIO,
+        profile=None, **options):
+    auto_recovery_overlap = validate_overlap_limit(auto_recovery_overlap)
     from .app import MatchApplication
 
     validate_memory_gate_mode(memory_gate_mode)
@@ -123,8 +129,8 @@ def run(video, registration, output, *, seconds=300, registration_video_sha256=N
     try:
         match = MatchApplication(video, registration_archive=registration, output_dir=root,
                                  registration_source_proof=source_proof,
-                                  offline_sampling=True, tracker="edgetam", memory_gate_mode=memory_gate_mode,
-                                  timing_dir=profile_dir, **options)
+                                 offline_sampling=True, tracker="edgetam", memory_gate_mode=memory_gate_mode,
+                                 auto_recovery_overlap=auto_recovery_overlap, timing_dir=profile_dir, **options)
     except Exception:
         if profile_reserved is not None:
             try:
@@ -178,6 +184,17 @@ def run(video, registration, output, *, seconds=300, registration_video_sha256=N
     return root
 
 
+def _parse_overlap_limit(raw):
+    try:
+        value = Decimal(raw)
+    except InvalidOperation as error:
+        raise argparse.ArgumentTypeError("Automatic recovery overlap limit must be a finite number in [0.0, 1.0)") from error
+    try:
+        return validate_overlap_limit(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from error
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("video", type=Path)
@@ -190,6 +207,9 @@ def main():
     parser.add_argument("--tracker-model", help="Optional EdgeTAM checkpoint")
     parser.add_argument("--tracker-cache", type=Path)
     parser.add_argument("--memory-gate", dest="memory_gate_mode", choices=MEMORY_GATE_MODES, default="nominal")
+    parser.add_argument("--auto-recovery-overlap", dest="auto_recovery_overlap", type=_parse_overlap_limit,
+                        default=config.AUTO_RECOVERY_OVERLAP_REJECT_RATIO,
+                        help="Automatic recovery overlap limit in [0, 1). Default 0.20 trims minor edge contact; 0 rejects any overlap.")
     parser.add_argument("--profile", type=Path, help="Directory for timing and tracking telemetry")
     parser.add_argument("--segmentor", dest="model_id", default="facebook/sam3")
     args = vars(parser.parse_args())

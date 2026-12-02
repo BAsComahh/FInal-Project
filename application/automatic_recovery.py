@@ -13,6 +13,9 @@ def _search_diagnostics(row):
     diagnostics.update({key: row[key] for key in (
         "raw_candidate_count", "eligible_count", "occupied_filtered_count", "aligned_scores",
         "aligned_candidate_ids", "aligned_top_two_margin", "aligned_reason",
+        "overlap_limit", "candidate_original_area", "candidate_union_overlap_pixels",
+        "candidate_union_overlap_ratio", "candidate_max_neighbor_ratio", "candidate_max_neighbor_id",
+        "candidate_prompt_area", "published_mask_area",
     ) if key in row})
     return diagnostics
 
@@ -91,6 +94,7 @@ class AutomaticRecovery:
                       "unit_decisions": {}, "decision_lock": Lock(),
                       "reference_folder": str(data.reference_folder), "normal_ids": normal,
                       "similarity": config.AUTO_RECOVERY_SIMILARITY, "margin": config.AUTO_RECOVERY_MARGIN,
+                      "overlap_limit": session.auto_recovery_overlap,
                       "prompt": config.AUTO_RECOVERY_PROMPT, "detection_threshold": config.AUTO_RECOVERY_DETECTION_THRESHOLD}
         for uid in ids:
             self._phase(uid, "searching", "Automatic search in progress")

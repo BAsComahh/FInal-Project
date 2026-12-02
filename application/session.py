@@ -6,6 +6,7 @@ from time import perf_counter
 import cv2
 import numpy as np
 from components.video_io import VideoSource
+from components.tracking.recovery import validate_overlap_limit
 from components.tracking.status import validate_disappearance_seconds
 from components.motion_history import MotionRecorder
 from . import config
@@ -21,12 +22,14 @@ class MatchSession:
     def __init__(self, video, data, *, sample, model_id="facebook/sam3", device=None, start=0, seconds=None,
                  inference_fps=config.DEFAULT_INFERENCE_FPS, output_dir=None,
                  profile=False, timing_dir=None, tray_search=config.DEFAULT_TRAY_SEARCH, tracker=config.DEFAULT_TRACKER,
-                 tracker_model=None, tracker_cache=None, offline_sampling=False, memory_gate_mode="nominal"):
+                 tracker_model=None, tracker_cache=None, offline_sampling=False, memory_gate_mode="nominal",
+                 auto_recovery_overlap=config.AUTO_RECOVERY_OVERLAP_REJECT_RATIO):
         if seconds is not None and (seconds <= 0 or not np.isfinite(seconds)):
             raise ValueError("seconds must be positive")
         if inference_fps is not None and (inference_fps <= 0 or not np.isfinite(inference_fps)):
             raise ValueError("inference-fps must be positive")
         self.disappearance_seconds = validate_disappearance_seconds(config.TRACKING_DISAPPEARANCE_SECONDS)
+        self.auto_recovery_overlap = validate_overlap_limit(auto_recovery_overlap)
         self.data = data
         self.offline_sampling = offline_sampling
         self._offline_pending_frame = False
@@ -36,7 +39,7 @@ class MatchSession:
         self._fault_file = open_fault_log(self.output_dir)
         self.worker = TaskWorker(model_id, device, profile=profile, timing_dir=timing_dir, tray_search=tray_search,
                                  tracker=tracker, tracker_model=tracker_model, tracker_cache=tracker_cache,
-                                 memory_gate_mode=memory_gate_mode)
+                                 memory_gate_mode=memory_gate_mode, auto_recovery_overlap=self.auto_recovery_overlap)
         self.trays = TrayWorker(tray_search, self.worker.tray_stability)
         self.worker.submit("load", generation=0)
         self.source = None

@@ -19,7 +19,8 @@ from .diagnostics import gpu_memory_diagnostics, process_memory_mib
 from components.sam3.video import VideoPredictor
 from components.tracking import create_tracker
 from components.tracking.edgetam import validate_memory_gate_mode
-from components.tracking.recovery import clip_recovery_mask, masks_overlap
+from components.tracking.recovery import (candidate_overlap_diagnostics, clip_recovery_mask,
+                                          evaluate_candidate_overlap, validate_overlap_limit)
 from components.torch_runtime import bind_cuda_device
 from components.tracking.hf_session import video_session_diagnostics
 from components.boundary_detection.tray.temporal import TrayStability
@@ -51,11 +52,13 @@ class TaskWorker:
 
     def __init__(self, model_id="facebook/sam3", device=None, *, profile=False, timing_dir=None,
                  tray_search=config.DEFAULT_TRAY_SEARCH, tracker=DEFAULT_TRACKER, tracker_model=None,
-                 tracker_cache=None, memory_gate_mode="nominal"):
+                 tracker_cache=None, memory_gate_mode="nominal",
+                 auto_recovery_overlap=config.AUTO_RECOVERY_OVERLAP_REJECT_RATIO):
         if tray_search not in ("adaptive", "full", "local"):
             raise ValueError("tray_search must be adaptive, full or local")
         validate_memory_gate_mode(memory_gate_mode)
         self.memory_gate_mode = memory_gate_mode
+        self.auto_recovery_overlap = validate_overlap_limit(auto_recovery_overlap)
         profile = profile or timing_dir is not None
         self.tray_stability = TrayStability(config.TRAY_STABLE_CENTROID_PCT, config.TRAY_STABLE_MIN_MASK_IOU,
                                             config.TRAY_FAILED_RETRY_SECONDS)
@@ -100,6 +103,7 @@ class TaskWorker:
                    "tracker_model": self.tracker.model_id if self.tracker is not None else model_id,
                    "requested_device": device, "profile": True, "tray_search": tray_search,
                    "memory_gate_mode": memory_gate_mode,
+                   "auto_recovery_overlap_reject_ratio": self.auto_recovery_overlap,
                    "tray_stability": vars(self.tray_stability),
                    "versions": {name: importlib.metadata.version(name) for name in ("torch", "transformers", "opencv-python")},
                    "model_precision": runtime_cfg["model_precision"],
@@ -107,7 +111,9 @@ class TaskWorker:
             root = PROJECT_ROOT
             run["source_hashes"] = {name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in (
                 "application/task_worker.py", "components/sam3/video/predictor.py", "components/boundary_detection/tray/detector.py",
-                "components/boundary_detection/tray/batch.py", "components/boundary_detection/tray/temporal.py")}
+                "components/boundary_detection/tray/batch.py", "components/boundary_detection/tray/temporal.py",
+                "components/tracking/recovery.py", "components/tracking/automatic_recovery.py",
+                "application/automatic_recovery.py")}
             if self.tracker is not None:
                 name = f"components/tracking/{tracker}.py"
                 run["source_hashes"][name] = hashlib.sha256((root / name).read_bytes()).hexdigest()
@@ -153,17 +159,21 @@ class TaskWorker:
             if self.tracker.source_frame != request["metadata"]["frame_index"]:
                 raise ValueError("Automatic search requires the current tracking observation")
             initial = request["prediction"]
+            overlap_limit = validate_overlap_limit(batch.get("overlap_limit", self.auto_recovery_overlap))
+            normal_set = set(batch["normal_ids"])
+            occupied_units = [(obj, mask) for obj, mask in zip(initial["object_ids"], initial["masks"])
+                              if obj in normal_set]
             occupied = np.zeros(request["frame"].shape[:2], bool)
-            for obj, mask in zip(initial["object_ids"], initial["masks"]):
-                if obj in batch["normal_ids"]:
-                    occupied |= mask
+            for _, mask in occupied_units:
+                occupied |= mask
             found = self.automatic.search(request["frame"], batch["reference_folder"], batch["targets"], occupied,
                                           prompt=batch["prompt"], detection_threshold=batch["detection_threshold"],
                                           similarity=batch["similarity"], margin=batch["margin"], cancelled=batch["cancelled"],
-                                          alignment_targets=batch["unit_ids"])
+                                          alignment_targets=batch["unit_ids"], normal_masks=occupied_units,
+                                          overlap_limit=overlap_limit)
             rows, masks = found["rows"], found["masks"]
             request["automatic_rows"] = rows
-            merged_prediction, candidates = _recovery_prediction(initial), {}
+            merged_prediction, review_results = _recovery_prediction(initial), {}
             from components.tracking.recovery import RecoveryCandidate
             # Commit raw automatic matches before supplemental ones, then seed reviews.
             for row in sorted(rows, key=lambda row: (not row["automatic"], row.get("aligned", False))):
@@ -172,12 +182,40 @@ class TaskWorker:
                 uid = row["unit_id"]
                 if uid not in batch["unit_ids"]:
                     continue
-                index, obj = row["candidate_id"], row["object_id"]
+                index = row["candidate_id"]
                 if index is None:
                     continue
+                obj = int(row["object_id"])
                 try:
-                    if masks_overlap(masks[index], occupied):
-                        raise ValueError("Candidate overlaps an occupied normal unit")
+                    if row["automatic"] or index not in review_results:
+                        allowed, clipped_mask, stats = evaluate_candidate_overlap(
+                            masks[index], occupied_units, occupied=occupied, overlap_limit=overlap_limit,
+                        )
+                        candidate_error = None
+                        if not allowed:
+                            if (stats["max_neighbor_ratio"] < overlap_limit
+                                    and stats["union_overlap_ratio"] < overlap_limit):
+                                candidate_error = "Candidate has no unoccupied pixels left"
+                            else:
+                                candidate_error = "Candidate overlaps an occupied normal unit"
+                        if not row["automatic"]:
+                            candidate = None
+                            if allowed:
+                                try:
+                                    draft = RecoveryCandidate()
+                                    draft.requires_continuity = True
+                                    draft.seed_mask(self.tracker, request["frame"], clipped_mask,
+                                                    request["metadata"]["frame_index"])
+                                    candidate = draft
+                                except Exception as error:
+                                    candidate_error = str(error)
+                            review_results[index] = candidate, stats, candidate_error
+
+                    if not row["automatic"]:
+                        candidate, stats, candidate_error = review_results[index]
+                    row.update(candidate_overlap_diagnostics(stats))
+                    if candidate_error is not None:
+                        raise ValueError(candidate_error)
                     if row["automatic"]:
                         def mark_consumed():
                             with batch["decision_lock"]:
@@ -186,19 +224,16 @@ class TaskWorker:
                                 batch["unit_decisions"][uid] = "applying"
                                 request["automatic_consumed"].append(obj)
 
-                        protected_ids = set(batch["normal_ids"]) | set(request["automatic_applied"])
+                        protected_ids = normal_set | set(request["automatic_applied"])
                         new_mask = self._merge_recovery_target(
-                            request, merged_prediction, obj, masks[index], mark_consumed, protected_ids=protected_ids,
+                            request, merged_prediction, obj, clipped_mask, mark_consumed, protected_ids=protected_ids,
                         )
                         request["automatic_applied"].append(obj)
+                        occupied_units.append((obj, new_mask))
                         occupied |= new_mask
+                        row["published_mask_area"] = int(np.count_nonzero(new_mask))
                     else:
-                        if index not in candidates:
-                            candidate = RecoveryCandidate()
-                            candidate.requires_continuity = True
-                            candidate.seed_mask(self.tracker, request["frame"], masks[index], request["metadata"]["frame_index"])
-                            candidates[index] = candidate
-                        row["candidate"] = candidates[index]
+                        row["candidate"] = candidate
                 except Exception as error:
                     if obj in request["automatic_consumed"]:
                         row["update_error"] = str(error) or type(error).__name__
@@ -522,8 +557,12 @@ class TaskWorker:
         if request["kind"] == "automatic_recovery":
             record.update(automatic_applied=request.get("automatic_applied", []),
                           automatic_error=request.get("automatic_error"),
-                          automatic_rows=[{key: row.get(key) for key in ("unit_id", "reason", "top_two_margin")}
-                                          for row in request.get("automatic_rows", [])])
+                          automatic_rows=[{key: row.get(key) for key in (
+                              "unit_id", "reason", "top_two_margin", "overlap_limit", "candidate_original_area",
+                              "candidate_union_overlap_pixels", "candidate_union_overlap_ratio",
+                              "candidate_max_neighbor_ratio", "candidate_max_neighbor_id", "candidate_prompt_area",
+                              "published_mask_area",
+                          )} for row in request.get("automatic_rows", [])])
         if request.get("recovery_memory_presence_preserved"):
             record["recovery_memory_presence_preserved"] = request["recovery_memory_presence_preserved"]
         with self._timing_lock:

@@ -9,16 +9,54 @@ from components.dinov2 import DinoV2Extractor, load_references, rank_candidates
 from components.dinov2.matching import rank_similarities
 from components.registration.references import extract_references
 from components.sam3 import Sam3Segmenter
-from .recovery import masks_overlap
+from .recovery import candidate_overlap_diagnostics, evaluate_candidate_overlap, masks_overlap, validate_overlap_limit
 
 
-def decide_matches(unit_ids, references, candidates, masks, occupied, *, similarity, margin):
+def decide_matches(unit_ids, references, candidates, masks, occupied, *, similarity, margin,
+                   normal_masks=None, overlap_limit=0.0):
     """Conservative gating; never force a one-to-one assignment or steal occupied pixels."""
+    overlap_limit = validate_overlap_limit(overlap_limit)
+    rows, overlap_stats, effective_occupied = _rank_matches(
+        unit_ids, references, candidates, masks, occupied, similarity, margin, normal_masks, overlap_limit,
+    )
+    _attach_overlap_diagnostics(rows, masks, effective_occupied, overlap_stats, overlap_limit)
+    return rows
+
+
+def _rank_matches(unit_ids, references, candidates, masks, occupied, similarity, margin, normal_masks, overlap_limit):
     if (not np.isfinite([similarity, margin]).all() or not -1 <= similarity <= 1 or not 0 <= margin <= 2):
         raise ValueError("Invalid automatic-recovery similarity/margin configuration")
-    eligible = [i for i, mask in enumerate(masks) if mask.any() and not masks_overlap(mask, occupied)]
+    normal_masks = None if normal_masks is None else tuple(normal_masks)
+    effective_occupied = occupied
+    if normal_masks:
+        effective_occupied = np.asarray(occupied, dtype=bool).copy()
+        for _, other in normal_masks:
+            effective_occupied |= other
+    overlap_stats = {}
+    if normal_masks is None or overlap_limit <= 0.0:
+        eligible = [i for i, mask in enumerate(masks) if mask.any() and not masks_overlap(mask, effective_occupied)]
+    else:
+        eligible = []
+        for index, mask in enumerate(masks):
+            allowed, _, stats = evaluate_candidate_overlap(
+                mask, normal_masks, occupied=effective_occupied, overlap_limit=overlap_limit,
+            )
+            if allowed:
+                eligible.append(index)
+                overlap_stats[index] = stats
     ranked = rank_candidates(unit_ids, references, candidates[eligible])
-    return _gate_rankings(ranked["rankings"], eligible, masks, similarity, margin)
+    return _gate_rankings(ranked["rankings"], eligible, masks, similarity, margin), overlap_stats, effective_occupied
+
+
+def _attach_overlap_diagnostics(rows, masks, occupied, overlap_stats, overlap_limit):
+    for row in rows:
+        row["overlap_limit"] = overlap_limit
+        index = row["candidate_id"]
+        if index is None:
+            continue
+        if index not in overlap_stats:
+            _, _, overlap_stats[index] = evaluate_candidate_overlap(masks[index], None, occupied=occupied)
+        row.update(candidate_overlap_diagnostics(overlap_stats[index]))
 
 
 def _gate_rankings(rows, eligible, masks, similarity, margin):
@@ -148,7 +186,8 @@ class AutomaticRecoveryEngine:
         self.load_error = None
 
     def search(self, frame, folder, targets, occupied, *, prompt, detection_threshold, similarity, margin, cancelled,
-               alignment_targets=()):
+               alignment_targets=(), normal_masks=None, overlap_limit=0.0):
+        overlap_limit = validate_overlap_limit(overlap_limit)
         if self.load_error is not None:
             raise ValueError(f"Automatic recovery models unavailable: {self.load_error}")
         if cancelled.is_set():
@@ -176,7 +215,9 @@ class AutomaticRecoveryEngine:
         if cancelled.is_set():
             raise ValueError("Automatic search cancelled")
         raw_references = np.asarray([self._references[available[uid][0]] for uid in ids])
-        rows = decide_matches(ids, raw_references, vectors, masks, occupied, similarity=similarity, margin=margin)
+        rows, overlap_stats, effective_occupied = _rank_matches(
+            ids, raw_references, vectors, masks, occupied, similarity, margin, normal_masks, overlap_limit,
+        )
         eligible_count = len(rows[0]["candidate_ids"]) if rows else 0
         counts = {"raw_candidate_count": len(detection["masks"]), "eligible_count": eligible_count,
                   "occupied_filtered_count": len(masks) - eligible_count}
@@ -189,6 +230,7 @@ class AutomaticRecoveryEngine:
                 logging.getLogger(__name__).warning("2D recovery alignment failed: %s", error)
         if cancelled.is_set():
             raise ValueError("Automatic search cancelled")
+        _attach_overlap_diagnostics(rows, masks, effective_occupied, overlap_stats, overlap_limit)
         for target, row in zip(targets, rows):
             row.update(object_id=target["object_id"], **counts)
         return {"rows": rows, "masks": masks, **counts}

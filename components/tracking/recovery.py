@@ -1,4 +1,7 @@
 """Disposable SAM seed and EdgeTAM candidate; no business IDs or history writes."""
+from decimal import Decimal
+import math
+from numbers import Number
 from threading import Event
 
 import cv2
@@ -39,6 +42,81 @@ def clip_recovery_mask(mask, observations, normal_ids, normal_labels, *, overlap
         if not mask.any():
             raise ValueError("Candidate has no unoccupied pixels left. Adjust the mask or Clear / Retry.")
     return mask
+
+
+def validate_overlap_limit(overlap_limit):
+    message = "Automatic recovery overlap limit must be a finite number in [0.0, 1.0)"
+    if (isinstance(overlap_limit, (bool, np.bool_))
+            or not isinstance(overlap_limit, Number) or np.iscomplexobj(overlap_limit)):
+        raise ValueError(message)
+    if isinstance(overlap_limit, Decimal) and not overlap_limit.is_finite():
+        raise ValueError(message)
+    try:
+        in_range = bool(0 <= overlap_limit < 1)
+    except (TypeError, ValueError, ArithmeticError) as error:
+        raise ValueError(message) from error
+    if not in_range:
+        raise ValueError(message)
+    try:
+        limit = float(overlap_limit)
+    except (TypeError, ValueError, OverflowError) as error:
+        raise ValueError(message) from error
+    if not math.isfinite(limit) or not 0.0 <= limit < 1.0 or (overlap_limit > 0 and limit == 0.0):
+        raise ValueError(message)
+    return 0.0 if limit == 0.0 else limit
+
+
+def evaluate_candidate_overlap(mask, normal_masks, occupied=None, *, overlap_limit=0.0):
+    """Evaluate an automatic candidate and return its unoccupied prompt when allowed."""
+    overlap_limit = validate_overlap_limit(overlap_limit)
+    original_area = int(np.count_nonzero(mask))
+    stats = dict(original_area=original_area, union_overlap_pixels=0, union_overlap_ratio=0.0,
+                 max_neighbor_ratio=0.0, max_neighbor_id=None, prompt_area=0)
+    if original_area == 0:
+        return False, None, stats
+    if overlap_limit > 0.0 and normal_masks is None:
+        raise ValueError("normal_masks is required when overlap_limit > 0")
+
+    overlap_mask = (mask & occupied) if occupied is not None else np.zeros(mask.shape, bool)
+    max_neighbor_ratio, max_neighbor_id = 0.0, None
+    if normal_masks is not None:
+        for obj, other in normal_masks:
+            hit = mask & other
+            inter = int(np.count_nonzero(hit))
+            if inter == 0:
+                continue
+            overlap_mask |= hit
+            other_area = int(np.count_nonzero(other))
+            ratio = max(inter / original_area, inter / max(1, other_area))
+            if ratio < max_neighbor_ratio:
+                continue
+            try:
+                obj = int(obj)
+            except (TypeError, ValueError, OverflowError):
+                obj = str(obj)
+            if max_neighbor_id is None or ratio > max_neighbor_ratio or (isinstance(obj, str), obj) < (
+                    isinstance(max_neighbor_id, str), max_neighbor_id):
+                max_neighbor_ratio, max_neighbor_id = ratio, obj
+
+    union_overlap_pixels = int(np.count_nonzero(overlap_mask))
+    union_overlap_ratio = union_overlap_pixels / original_area
+    if overlap_limit <= 0.0:
+        clipped_mask = mask if union_overlap_pixels == 0 else None
+    elif max_neighbor_ratio < overlap_limit and union_overlap_ratio < overlap_limit:
+        clipped_mask = (mask & ~overlap_mask) if union_overlap_pixels > 0 else mask
+        if not clipped_mask.any():
+            clipped_mask = None
+    else:
+        clipped_mask = None
+    allowed = clipped_mask is not None
+    stats.update(union_overlap_pixels=union_overlap_pixels, union_overlap_ratio=union_overlap_ratio,
+                 max_neighbor_ratio=max_neighbor_ratio, max_neighbor_id=max_neighbor_id,
+                 prompt_area=int(np.count_nonzero(clipped_mask)) if allowed else 0)
+    return allowed, clipped_mask, stats
+
+
+def candidate_overlap_diagnostics(stats):
+    return {f"candidate_{key}": value for key, value in stats.items()}
 
 
 class RecoveryCandidate:
