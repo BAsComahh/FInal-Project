@@ -126,9 +126,17 @@ Confirmed update failures must not reset unrelated objects.
 Automatic recovery searches once per newly failed instance. Only current Missing
 references participate in identity conflicts; already unresolved IDs are not
 silently retried. User-selected experimental defaults are cosine >= 0.70 and
-runner-up margin >= 0.10, with no instance conflict or normal-mask overlap.
+runner-up margin >= 0.10, with no instance conflict. Under the 2026-12-02
+decision (`AUTO_RECOVERY_OVERLAP_REJECT_RATIO = 0.20`), candidates with minor
+normal-mask edge contact strictly below `0.20` on both every per-neighbor ratio
+(`max(inter/cand, inter/other)`) and the occupied union ratio remain eligible:
+raw unclipped SAM3 cutouts are kept for raw/2D-aligned CLS scoring and original
+unclipped masks for D14 Missing-vs-Missing competition, while occupied pixels
+are trimmed before EdgeTAM mask updates and review seeding, with sequential
+post-commit reservation of published masks (`--auto-recovery-overlap 0.0`
+retains strict 1-px rejection for ablations).
 Raw CLS matches take priority. If raw similarity or margin is insufficient,
-a 2D-aligned CLS comparison may use the same unoccupied candidates and
+a 2D-aligned CLS comparison may use the same eligible candidates and
 thresholds. A raw safety rejection stays ineligible for automatic acceptance.
 These are trial settings, not calibrated identity probabilities. A single
 candidate without a measurable margin stays for review. Processing instances
