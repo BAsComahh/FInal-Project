@@ -55,7 +55,10 @@ class TaskWorker:
     def __init__(self, model_id="facebook/sam3", device=None, *, profile=False, timing_dir=None,
                  tray_search=config.DEFAULT_TRAY_SEARCH, tracker=DEFAULT_TRACKER, tracker_model=None,
                  tracker_cache=None, memory_gate_mode="nominal",
-                 auto_recovery_overlap=config.AUTO_RECOVERY_OVERLAP_REJECT_RATIO, recovery_policy=None):
+                 auto_recovery_overlap=config.AUTO_RECOVERY_OVERLAP_REJECT_RATIO, recovery_policy=None,
+                 dormant_stop_propagation=False, dormant_snapshot=None):
+        self.dormant_stop_propagation = dormant_stop_propagation
+        self.dormant_snapshot = dormant_snapshot
         self.experimental_recovery = recovery_policy is not None
         if tray_search not in ("adaptive", "full", "local"):
             raise ValueError("tray_search must be adaptive, full or local")
@@ -336,13 +339,26 @@ class TaskWorker:
         backend = self.tracker if self.tracker is not None else self.predictor
         options = {}
         if self.tracker_name == "edgetam":
-            options["memory_gate_mode"] = self.memory_gate_mode if request.get("gate_live_memory") else "off"
+            gate_main = self.memory_gate_mode == "cond_only" or request.get("gate_live_memory")
+            options["memory_gate_mode"] = self.memory_gate_mode if gate_main else "off"
         areas = (nominal_pixel_areas(request["tray_context"])
                  if request["metadata"].get("coordinate_space") == "rectified_table_pixels" else {})
-        if options.get("memory_gate_mode") == "nominal":
+        if options.get("memory_gate_mode") in ("nominal", "cond_only"):
             options["tray_pixel_areas"] = areas
-        prediction = backend.propagate(request["frame"],
-            source_frame=request["metadata"]["frame_index"], **options)
+        if self.dormant_stop_propagation:
+            backend.sync_dormant_objects(request["excluded_dormant_object_ids"])
+        source_frame = request["metadata"]["frame_index"]
+        timed = self.experimental_recovery and self.tracker_name == "edgetam" and self.timing_dir is not None
+        if timed:
+            request["attempted_object_ids"] = list(backend.object_ids)
+            started = perf_counter()
+        try:
+            prediction = backend.propagate(request["frame"], source_frame=source_frame, **options)
+        finally:
+            if timed:
+                request["main_propagate_seconds"] = perf_counter() - started
+        if timed:
+            request["active_propagated_object_ids"] = list(prediction["object_ids"])
         candidate = request.get("recovery_candidate")
         if candidate is not None:
             if candidate.cancelled.is_set():
@@ -380,27 +396,51 @@ class TaskWorker:
             if other in allowed:
                 frozen_occupied |= other_mask
         preserved = request.setdefault("recovery_memory_presence_preserved", {}).setdefault(str(obj), {})
+        dormant_excluded = ()
+        was_dormant = False
+        if self.dormant_stop_propagation:
+            applied = set(request.get("automatic_applied", ()))
+            dormant_excluded = tuple(other for other in request["excluded_dormant_object_ids"] if other not in applied)
+            self.tracker.sync_dormant_objects(dormant_excluded)
+            was_dormant = obj not in self.tracker.object_ids
         corrected = self.tracker.update_mask(
             request["frame"], obj, mask, source_frame=request["metadata"]["frame_index"],
             on_consumed=on_consumed, protected_mask=frozen_occupied, memory_presence_preserved=preserved,
         )
-        corrected_index = corrected["object_ids"].index(obj)
-        new_mask = corrected["masks"][corrected_index]
-        scores, corrected_scores = prediction.get("object_score_logits"), corrected.get("object_score_logits")
-        if scores is None and corrected_scores is not None:
-            scores = prediction["object_score_logits"] = [None] * len(ids)
-        score = corrected_scores[corrected_index] if corrected_scores is not None else None
-        if obj in ids:
-            index = ids.index(obj)
-            masks[index] = new_mask
-            if scores is not None:
-                scores[index] = score
-        else:
-            prediction["masks"] = np.concatenate((masks, new_mask[None]))
-            ids.append(obj)
-            if scores is not None:
-                scores.append(score)
-        return new_mask
+        try:
+            corrected_index = corrected["object_ids"].index(obj)
+            new_mask = corrected["masks"][corrected_index]
+            scores, corrected_scores = prediction.get("object_score_logits"), corrected.get("object_score_logits")
+            score = corrected_scores[corrected_index] if corrected_scores is not None else None
+            if obj in ids:
+                index = ids.index(obj)
+                masks[index] = new_mask
+                if scores is None and corrected_scores is not None:
+                    scores = prediction["object_score_logits"] = [None] * len(ids)
+                if scores is not None:
+                    scores[index] = score
+            else:
+                index = len(ids)
+                if self.dormant_stop_propagation:
+                    order = self.tracker.registration_order
+                    preceding = set(order[:order.index(obj)])
+                    index = sum(other in preceding for other in ids)
+                merged_masks = np.concatenate((masks[:index], new_mask[None], masks[index:]))
+                if scores is None and corrected_scores is not None:
+                    scores = [None] * len(ids)
+                prediction["masks"] = merged_masks
+                ids.insert(index, obj)
+                if scores is not None:
+                    scores.insert(index, score)
+                    prediction["object_score_logits"] = scores
+            return new_mask
+        except Exception:
+            if self.dormant_stop_propagation and was_dormant and obj in self.tracker.object_ids:
+                try:
+                    self.tracker.sync_dormant_objects((*dormant_excluded, obj))
+                except Exception:
+                    pass
+            raise
 
     def _confirm_recovery(self, request):
         if self.tracker.source_frame != request["metadata"]["frame_index"] or request.get("prediction") is None:
@@ -472,6 +512,8 @@ class TaskWorker:
                 backend = live_backend.clone_detached()
                 initial = request["prediction"]
                 recovery = {"recoverable_ids": initial["unseeded_ids"]} if self.tracker_name == "edgetam" else {}
+                if self.dormant_stop_propagation:
+                    recovery["registration_order"] = live_backend.registration_order
                 prediction = backend.initialize(request["frame"], initial["object_ids"], initial["masks"],
                                                 source_frame=request["metadata"]["frame_index"], **recovery)
                 request["new_backend"] = backend
@@ -582,6 +624,14 @@ class TaskWorker:
                     "baseline_timestamp_seconds": (row.get("fit_sample") or {}).get("timestamp_seconds")}
                 for obj, row in (request.get("tray_attempts") or {}).items()}
         if self.experimental_recovery and request["kind"] == "propagate":
+            if self.tracker_name == "edgetam":
+                completed = request.get("active_propagated_object_ids")
+                record.update(dormant_stop_propagation=self.dormant_stop_propagation,
+                              excluded_dormant_object_ids=request.get("excluded_dormant_object_ids", ()),
+                              attempted_object_ids=request.get("attempted_object_ids"),
+                              active_propagated_object_ids=completed,
+                              active_propagated_count=len(completed) if completed is not None else None,
+                              main_propagate_seconds=request.get("main_propagate_seconds"))
             record["automatic_candidate_count"] = len({id(c) for c, _, _ in request.get("automatic_updates", ())})
         if request["kind"] == "automatic_recovery":
             record.update(automatic_applied=request.get("automatic_applied", []),
@@ -643,6 +693,8 @@ class TaskWorker:
                         "previous_trays": deepcopy({obj: tray for obj, tray in (previous_trays or {}).items()
                                                     if obj not in self.facing_excluded}),
                         "tray_context": deepcopy(self.tray_context if tray_context is None else tray_context)}
+        if self.dormant_stop_propagation and kind in ("propagate", "automatic_recovery", "recovery_commit"):
+            self.request["excluded_dormant_object_ids"] = tuple(self.dormant_snapshot())
         self.request["submitted_at"] = perf_counter()
         self.future = self.executor.submit(self._recorded_run if self.timing_dir is not None else self._run, self.request)
 

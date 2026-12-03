@@ -20,13 +20,17 @@ def _positive(value):
     return seconds
 
 
-def validate_policy(auto_recovery_retry_delays=(), review_candidate_ttl=None):
+def validate_policy(auto_recovery_retry_delays=(), review_candidate_ttl=None, *, dormant_stop_propagation=False, tracker="edgetam"):
     delays = auto_recovery_retry_delays
     if isinstance(delays, str):
         delays = delays.split(",")
     if not isinstance(delays, (tuple, list)) or len(delays) > 3 or delays == []:
         raise ValueError("Supply up to three incremental recovery delays")
     delays = tuple(map(_positive, delays))
+    if dormant_stop_propagation and tracker != "edgetam":
+        raise ValueError("--dormant-stop-propagation requires --tracker edgetam")
+    if dormant_stop_propagation and not delays:
+        raise ValueError("--dormant-stop-propagation requires --auto-recovery-retry-delays")
     if not all(map(isfinite, accumulate(delays))):
         raise ValueError("Cumulative recovery delays must be finite")
     return delays, None if review_candidate_ttl is None else _positive(review_candidate_ttl)
@@ -52,13 +56,14 @@ class Episode:
 
 
 class ExperimentalRecovery(AutomaticRecovery):
-    def __init__(self, session, auto_recovery_retry_delays=(), review_candidate_ttl=None):
+    def __init__(self, session, auto_recovery_retry_delays=(), review_candidate_ttl=None, *, dormant_stop_propagation=False):
         super().__init__(session)
         delays, self.ttl = validate_policy(auto_recovery_retry_delays, review_candidate_ttl)
         self.offsets = tuple(accumulate(delays))
         self.policy = dict(retry_delays_seconds=list(delays), retry_offsets_seconds=list(self.offsets),
                            review_candidate_ttl_seconds=self.ttl, dormant_blocks_d05=bool(delays),
                            clock="accepted_main_source_time")
+        self.policy["dormant_stop_propagation"] = dormant_stop_propagation
         self.events = []
         self.checkpoint = None
         self.manifests_pending = False
@@ -71,6 +76,11 @@ class ExperimentalRecovery(AutomaticRecovery):
         self.main_ready = False
         self.released = WeakSet()
         self._seq = 0
+
+    def dormant_object_ids(self):
+        """Owner-thread snapshot. Operator No may change the phase of a latched episode."""
+        return tuple(obj for obj, uid in self._session.data.units.bindings.items()
+                     if (episode := self.episodes.get(uid)) is not None and episode.dormant)
 
     def _event(self, uid, event, reason, *, token=None, seed=None, metadata=None, outcome=None):
         session = self._session

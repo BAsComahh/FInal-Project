@@ -93,8 +93,9 @@ def _sample(session, store, root, manifest, second):
 
 def run(video, registration, output, *, seconds=300, registration_video_sha256=None, registration_frame=None,
         memory_gate_mode="nominal", auto_recovery_overlap=config.AUTO_RECOVERY_OVERLAP_REJECT_RATIO,
-        auto_recovery_retry_delays=(), review_candidate_ttl=None, profile=None, **options):
-    delays, ttl = validate_policy(auto_recovery_retry_delays, review_candidate_ttl)
+        auto_recovery_retry_delays=(), review_candidate_ttl=None, dormant_stop_propagation=False, tracker="edgetam", profile=None, **options):
+    delays, ttl = validate_policy(auto_recovery_retry_delays, review_candidate_ttl,
+                                  dormant_stop_propagation=dormant_stop_propagation, tracker=tracker)
     auto_recovery_overlap = validate_overlap_limit(auto_recovery_overlap)
     from .app import MatchApplication
 
@@ -131,9 +132,10 @@ def run(video, registration, output, *, seconds=300, registration_video_sha256=N
     try:
         match = MatchApplication(video, registration_archive=registration, output_dir=root,
                                  registration_source_proof=source_proof,
-                                 offline_sampling=True, tracker="edgetam", memory_gate_mode=memory_gate_mode,
+                                 offline_sampling=True, tracker=tracker, memory_gate_mode=memory_gate_mode,
                                  auto_recovery_overlap=auto_recovery_overlap, timing_dir=profile_dir,
-                                 auto_recovery_retry_delays=delays, review_candidate_ttl=ttl, **options)
+                                 auto_recovery_retry_delays=delays, review_candidate_ttl=ttl,
+                                 dormant_stop_propagation=dormant_stop_propagation, **options)
     except Exception:
         if profile_reserved is not None:
             try:
@@ -214,6 +216,9 @@ def main():
     parser.add_argument("--registration-video-sha256", help="Trusted SHA-256 of the independently verified original video")
     parser.add_argument("--registration-frame", type=int, help="Trusted original registration frame; requires its video SHA-256")
     parser.add_argument("--device", help="Torch device for the batch")
+    parser.add_argument("--dormant-stop-propagation", action="store_true",
+                        help="Exclude retry-exhausted units from the main EdgeTAM session until explicit recovery")
+    parser.add_argument("--tracker", choices=("edgetam", "sam3", "cutie"), default="edgetam")
     parser.add_argument("--tracker-model", help="Optional EdgeTAM checkpoint")
     parser.add_argument("--tracker-cache", type=Path)
     parser.add_argument("--memory-gate", dest="memory_gate_mode", choices=MEMORY_GATE_MODES, default="nominal")

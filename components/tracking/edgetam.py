@@ -21,12 +21,12 @@ from .hf_session import configure_video_session, prune_video_session
 
 
 _ABSENT = object()
-MEMORY_GATE_MODES = ("nominal", "seed", "off")
+MEMORY_GATE_MODES = ("nominal", "seed", "off", "cond_only")
 
 
 def validate_memory_gate_mode(mode):
     if mode not in MEMORY_GATE_MODES:
-        raise ValueError("memory_gate_mode must be nominal, seed or off")
+        raise ValueError("memory_gate_mode must be nominal, seed, off or cond_only")
 
 
 def _restore_frame_entries(entries, index):
@@ -35,6 +35,23 @@ def _restore_frame_entries(entries, index):
             records.pop(index, None)
         else:
             records[index] = value
+
+
+def _wake_checkpoint(session, advancing):
+    """Keep references to HF state a provisional append/streamed forward can overwrite."""
+    records = [session.cache._vision_features]
+    if session.processed_frames is not None:
+        records.append(session.processed_frames)
+    if advancing:
+        # A later-frame edit also prunes earlier memory and prompts. Keep dictionary
+        # entries by reference, including the tensors; a same-frame edit skips pruning.
+        for idx, outputs in session.output_dict_per_obj.items():
+            records.extend((session.frames_tracked_per_obj[idx], session.point_inputs_per_obj[idx],
+                            session.mask_inputs_per_obj[idx]))
+            for history in outputs.values():
+                records.append(history)
+                records.extend(history.values())
+    return [(record, record.copy()) for record in records]
 
 
 _MODEL_ID = "yonigozlan/EdgeTAM-hf"
@@ -303,6 +320,8 @@ class EdgeTamTracker:
             self.session.reset_inference_session()
         self.session = None
         self.object_ids = []
+        self.registration_order = ()
+        self._compact_roster = False
         self._recoverable_ids = frozenset()
         self.index = -1
         self.source_frame = None
@@ -318,6 +337,7 @@ class EdgeTamTracker:
 
     def transfer_registration_seeds(self, previous, homography):
         """Activate registration references in a successfully initialized B08 tracker."""
+        self.registration_order = previous.registration_order
         self._registration_homography = registration = previous._registration_homography
         self._registration_seeds = seeds = previous._registration_seeds.copy()
         self._seed_pixel_areas = {}
@@ -410,7 +430,7 @@ class EdgeTamTracker:
                 self.model._edgetam_layer0_cache = None
 
     def initialize(self, frame, object_ids, masks, *, source_frame=None, recoverable_ids=(),
-                   registration_homography=None):
+                   registration_homography=None, registration_order=None):
         """Memorize registered masks and retain seedless B08 IDs for recovery."""
         validate_frame_bgr(frame, "EdgeTAM")
         object_ids = list(object_ids)
@@ -423,6 +443,12 @@ class EdgeTamTracker:
         if (not isinstance(masks, np.ndarray) or masks.dtype != np.bool_
                 or masks.shape != (len(object_ids), *frame.shape[:2])):
             raise ValueError("Initial masks must be bool with shape (len(object_ids), H, W)")
+        if registration_order is not None:
+            positions = {obj: i for i, obj in enumerate(object_ids)}
+            object_ids = [obj for obj in registration_order if obj in positions]
+            if len(object_ids) != len(positions):
+                raise ValueError("Unknown ID in B08 seed roster")
+            masks = masks[[positions[obj] for obj in object_ids]]
         source_frame = source_index(source_frame, 0)
         self.load()
         import torch
@@ -462,6 +488,8 @@ class EdgeTamTracker:
             )
             prediction = self._infer(frame, session, object_ids, 0, source_frame)
         self.session, self.object_ids = session, object_ids
+        self.registration_order = (tuple(registration_order) if registration_order is not None
+                                   else tuple(object_ids) + tuple(recoverable_ids))
         self._recoverable_ids = frozenset(recoverable_ids)
         self._registration_homography = registration_homography
         self._registration_seeds = registration_seeds
@@ -469,6 +497,43 @@ class EdgeTamTracker:
         self.index, self.source_frame, self._image_shape = 0, source_frame, frame.shape[:2]
         self._last_frame = frame.copy()
         return prediction
+
+    def sync_dormant_objects(self, dormant_ids, *, restore=None):
+        """Reindex HF 5.18's dense stores in place. Return removed rows by reference."""
+        old = self.object_ids
+        dormant = set(dormant_ids)
+        restore = restore or {}
+        wanted = (set(old) - dormant) | restore.keys()
+        ids = [obj for obj in self.registration_order if obj in wanted]
+        if len(ids) != len(wanted):
+            raise ValueError("Unregistered ID in EdgeTAM roster")
+        return self._set_active_rows(old, ids, restore)
+
+    def _set_active_rows(self, old, ids, restore):
+        session = self.session
+        indices = dict(enumerate(old))
+        by_id = {obj: i for i, obj in indices.items()}
+        stores = ("point_inputs_per_obj", "mask_inputs_per_obj", "output_dict_per_obj", "frames_tracked_per_obj")
+        if (len(by_id) != len(old) or session.obj_ids != old or session._obj_id_to_idx != by_id
+                or session._obj_idx_to_id != indices or list(session._obj_id_to_idx) != old
+                or not set(session.obj_with_new_inputs).issubset(by_id) or restore.keys() & by_id.keys()
+                or any(getattr(session, name).keys() != indices.keys() for name in stores)):
+            raise ValueError("Inconsistent EdgeTAM session indices")
+        if ids == old == self.object_ids and not restore:
+            self._compact_roster = True
+            return {}
+        removed = {obj: {name: getattr(session, name)[by_id[obj]] for name in stores}
+                   for obj in old if obj not in ids}
+        replacements = {name: {i: restore[obj][name] if obj in restore else getattr(session, name)[by_id[obj]]
+                               for i, obj in enumerate(ids)} for name in stores}
+        pending = [obj for obj in session.obj_with_new_inputs if obj in ids]
+        replacements.update(_obj_id_to_idx={obj: i for i, obj in enumerate(ids)},
+                            _obj_idx_to_id=dict(enumerate(ids)), obj_ids=list(ids), obj_with_new_inputs=pending)
+        recoverable = self._recoverable_ids.union(removed).difference(ids)
+        vars(session).update(replacements)
+        self.object_ids, self._recoverable_ids = ids, recoverable
+        self._compact_roster = True
+        return removed
 
     def _edit_frame(self, frame, source_frame):
         if self.session is None:
@@ -517,7 +582,18 @@ class EdgeTamTracker:
             raise ValueError("Protected recovery pixels require a bool mask matching the frame")
         session = self.session
         new_object = object_id not in self.object_ids
+        wake = new_object and self._compact_roster
         object_ids = [*self.object_ids, object_id] if new_object else self.object_ids
+        if wake:
+            canonical = [obj for obj in self.registration_order if obj in object_ids]
+            if len(canonical) != len(object_ids):
+                raise ValueError("Unregistered ID in EdgeTAM roster")
+            checkpoint = _wake_checkpoint(session, advancing=not same_frame)
+            previous_images = session.processed_frames
+            previous_session_ids = session.obj_ids
+            previous_pending = session.obj_with_new_inputs
+        if not same_frame:
+            last_frame = frame.copy()
         unrelated, target_entries = {}, []
         obj_idx = None if new_object else session.obj_id_to_idx(object_id)
         if same_frame:
@@ -539,21 +615,27 @@ class EdgeTamTracker:
                 )]
         if on_consumed is not None:
             on_consumed()
-        succeeded = False
         try:
-            if not new_object:
-                session.frames_tracked_per_obj[obj_idx].pop(index, None)
-                session.output_dict_per_obj[obj_idx]["non_cond_frame_outputs"].pop(index, None)
-            self.processor.add_inputs_to_inference_session(
-                inference_session=session, frame_idx=index, obj_ids=[object_id],
-                input_masks=[mask], original_size=frame.shape[:2],
-            )
-            prediction = self._infer(
-                frame, session, object_ids, index, source_frame,
-                # The accepted observation supplies occupancy for a Live correction.
-                apply_non_overlapping_constraints=not same_frame or protected_mask is None,
-                prune=not same_frame,
-            )
+            try:
+                if not new_object:
+                    session.frames_tracked_per_obj[obj_idx].pop(index, None)
+                    session.output_dict_per_obj[obj_idx]["non_cond_frame_outputs"].pop(index, None)
+                self.processor.add_inputs_to_inference_session(
+                    inference_session=session, frame_idx=index, obj_ids=[object_id],
+                    input_masks=[mask], original_size=frame.shape[:2],
+                )
+                prediction = self._infer(
+                    frame, session, object_ids, index, source_frame,
+                    # The accepted observation supplies occupancy for a Live correction.
+                    apply_non_overlapping_constraints=not same_frame or protected_mask is None,
+                    prune=not same_frame,
+                )
+            finally:
+                for other_id, entries in unrelated.items():
+                    _restore_frame_entries(entries, index)
+                    if memory_presence_preserved is not None:
+                        non_cond, previous = entries[0]
+                        memory_presence_preserved[str(other_id)] = (index in non_cond) == (previous is not _ABSENT)
             if same_frame:
                 target = object_ids.index(object_id)
                 final_target_mask = prediction["masks"][target]
@@ -562,17 +644,29 @@ class EdgeTamTracker:
                 if not final_target_mask.any():
                     raise ValueError("Recovered mask overlaps frozen tracked units with no unoccupied pixels left")
                 prediction["masks"][target] = final_target_mask
+                session.obj_with_new_inputs = [obj for obj in pending if obj != object_id]
             elif new_object and not prediction["masks"][-1].any():
                 raise ValueError("Recovered object produced no current mask")
-            self.object_ids = object_ids
-            succeeded = True
+            if wake:
+                if canonical != object_ids:
+                    order = [object_ids.index(obj) for obj in canonical]
+                    prediction["object_ids"] = list(canonical)
+                    prediction["masks"] = prediction["masks"][order]
+                    if "object_score_logits" in prediction:
+                        prediction["object_score_logits"] = [prediction["object_score_logits"][i] for i in order]
+                # HF still has the appended slot at the end until every allocation succeeds.
+                self._set_active_rows(object_ids, canonical, {})
+            else:
+                self.object_ids = object_ids
+            if not same_frame:
+                self.index, self.source_frame, self._last_frame = index, source_frame, last_frame
             return prediction
         except Exception:
             if new_object and object_id in session._obj_id_to_idx:
                 # Transformers 5.18 has no remove-object API. Undo just the newly appended slot.
                 obj_idx = session._obj_id_to_idx.pop(object_id)
                 session._obj_idx_to_id.pop(obj_idx, None)
-                session.obj_ids = list(session._obj_id_to_idx)
+                session.obj_ids = previous_session_ids if wake else list(session._obj_id_to_idx)
                 if object_id in session.obj_with_new_inputs:
                     session.obj_with_new_inputs.remove(object_id)
                 for records in (session.point_inputs_per_obj, session.mask_inputs_per_obj,
@@ -580,19 +674,20 @@ class EdgeTamTracker:
                     records.pop(obj_idx, None)
             elif same_frame:
                 _restore_frame_entries(target_entries, index)
-            raise
-        finally:
             if same_frame:
-                session.obj_with_new_inputs = [obj for obj in pending if obj != object_id or not succeeded]
-                for other_id, entries in unrelated.items():
+                session.obj_with_new_inputs = pending
+                for entries in unrelated.values():
                     _restore_frame_entries(entries, index)
-                    if memory_presence_preserved is not None:
-                        non_cond, previous = entries[0]
-                        memory_presence_preserved[str(other_id)] = (index in non_cond) == (previous is not _ABSENT)
-            else:
+            if wake:
+                for record, snapshot in checkpoint:
+                    record.clear()
+                    record.update(snapshot)
+                session.processed_frames = previous_images
+                session.obj_with_new_inputs = previous_pending
+            elif not same_frame:
                 # A failed forward may already have consumed a new frame/cache index.
-                self.index, self.source_frame = index, source_frame
-                self._last_frame = frame.copy()
+                self.index, self.source_frame, self._last_frame = index, source_frame, last_frame
+            raise
 
     def propagate(self, frame, *, source_frame=None, tray_pixel_areas=None, memory_gate_mode="nominal"):
         """Consume a later frame and apply the selected non-conditioning memory gate."""
@@ -605,6 +700,15 @@ class EdgeTamTracker:
         source_frame = source_index(source_frame, self.source_frame + 1)
         if source_frame <= self.source_frame:
             raise ValueError("EdgeTAM propagation requires a strictly later source frame")
+        if not self.object_ids:
+            # A provisional same-frame wake may have cached the previous image.
+            prune_video_session(self.session, self.model, self.index + 1)
+            self.index += 1
+            self.source_frame = source_frame
+            self._last_frame = frame.copy()
+            return {"object_ids": [], "masks": np.zeros((0, *frame.shape[:2]), dtype=bool),
+                    "frame_idx": self.index, "source_frame_index": source_frame, "object_score_logits": [],
+                    "active_propagated_count": 0, "memory_gate": {}}
         try:
             # Dense indices describe processed frames, including when sampling a video.
             index = self.index + 1
@@ -620,12 +724,14 @@ class EdgeTamTracker:
                 elif expected is not None and np.isfinite(expected) and expected > 0:
                     provenance, denominator = memory_gate_mode, float(expected)
                     ratio = area / denominator
-                    if not 0.85 <= ratio <= 1.35:
-                        outputs = self.session.output_dict_per_obj[self.session.obj_id_to_idx(obj)]
-                        if index not in outputs["cond_frame_outputs"]:
-                            # HF 5.18 stores both spatial features and pointers in this entry.
-                            outputs["non_cond_frame_outputs"].pop(index, None)
-                            kept = False
+                elif memory_gate_mode == "cond_only":
+                    provenance = "cond_only"
+                if memory_gate_mode == "cond_only" or (ratio is not None and not 0.85 <= ratio <= 1.35):
+                    outputs = self.session.output_dict_per_obj[self.session.obj_id_to_idx(obj)]
+                    if index not in outputs["cond_frame_outputs"]:
+                        # HF 5.18 stores both spatial features and pointers in this entry.
+                        outputs["non_cond_frame_outputs"].pop(index, None)
+                        kept = False
                 memory_gate[str(obj)] = {"area": area, "denominator": denominator, "provenance": provenance,
                                          "ratio": ratio, "kept": kept}
             prediction["memory_gate"] = memory_gate

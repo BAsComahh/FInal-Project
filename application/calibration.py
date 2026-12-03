@@ -190,7 +190,9 @@ class Calibration:
             return False
         corners, boundary, size = context["pending"]
         try:
-            draft = prepare_recalibration(self._data, raw, corners, boundary, size)
+            worker = self._session.worker
+            dormant = worker.dormant_snapshot() if worker.dormant_stop_propagation else ()
+            draft = prepare_recalibration(self._data, raw, corners, boundary, size, dormant_ids=dormant)
             board = draft["board"]
             board.table_boundary = _confirmed_boundary(boundary, board.homography, board.board_size_mm)
         except (ValueError, cv2.error) as error:

@@ -24,8 +24,9 @@ class MatchSession:
                  profile=False, timing_dir=None, tray_search=config.DEFAULT_TRAY_SEARCH, tracker=config.DEFAULT_TRACKER,
                  tracker_model=None, tracker_cache=None, offline_sampling=False, memory_gate_mode="nominal",
                  auto_recovery_overlap=config.AUTO_RECOVERY_OVERLAP_REJECT_RATIO,
-                 auto_recovery_retry_delays=(), review_candidate_ttl=None):
-        self.automatic_recovery = create_automatic_recovery(self, auto_recovery_retry_delays, review_candidate_ttl)
+                 auto_recovery_retry_delays=(), review_candidate_ttl=None, dormant_stop_propagation=False):
+        self.automatic_recovery = create_automatic_recovery(self, auto_recovery_retry_delays, review_candidate_ttl,
+                                                         dormant_stop_propagation=dormant_stop_propagation, tracker=tracker)
         self.experimental_recovery = self.automatic_recovery.policy is not None
         if seconds is not None and (seconds <= 0 or not np.isfinite(seconds)):
             raise ValueError("seconds must be positive")
@@ -43,7 +44,8 @@ class MatchSession:
         self.worker = TaskWorker(model_id, device, profile=profile, timing_dir=timing_dir, tray_search=tray_search,
                                  tracker=tracker, tracker_model=tracker_model, tracker_cache=tracker_cache,
                                  memory_gate_mode=memory_gate_mode, auto_recovery_overlap=self.auto_recovery_overlap,
-                                 recovery_policy=self.automatic_recovery.policy)
+                                 recovery_policy=self.automatic_recovery.policy, dormant_stop_propagation=dormant_stop_propagation,
+                                 dormant_snapshot=self.automatic_recovery.dormant_object_ids if dormant_stop_propagation else None)
         self.trays = TrayWorker(tray_search, self.worker.tray_stability)
         self.worker.submit("load", generation=0)
         self.source = None

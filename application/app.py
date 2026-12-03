@@ -21,7 +21,7 @@ class MatchApplication:
     def __init__(self, video, *, units=None, calibration=None, board_size_in=None, registration_archive=None,
                  registration_source_proof=None, memory_gate_mode="nominal",
                  auto_recovery_overlap=config.AUTO_RECOVERY_OVERLAP_REJECT_RATIO,
-                 auto_recovery_retry_delays=(), review_candidate_ttl=None, **options):
+                 auto_recovery_retry_delays=(), review_candidate_ttl=None, dormant_stop_propagation=False, **options):
         data = GameData()
         configure_board(data, calibration, board_size_in)
         data.units = UnitRoster.load(units if units is not None else DEFAULT_UNITS)
@@ -30,7 +30,8 @@ class MatchApplication:
         self._session = MatchSession(video, data, sample=self.sample, memory_gate_mode=memory_gate_mode,
                                      auto_recovery_overlap=auto_recovery_overlap,
                                      auto_recovery_retry_delays=auto_recovery_retry_delays,
-                                     review_candidate_ttl=review_candidate_ttl, **options)
+                                     review_candidate_ttl=review_candidate_ttl,
+                                     dormant_stop_propagation=dormant_stop_propagation, **options)
         self.registration = self._session.registration
         self.calibration = self._session.calibration
         self.recovery = self._session.recovery

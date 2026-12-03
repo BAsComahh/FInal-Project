@@ -9,7 +9,7 @@ from components.game_data import BoardData
 from components.homography import transform_points, warp_table
 
 
-def prepare_recalibration(data, source_frame, corners, boundary, board_size_mm):
+def prepare_recalibration(data, source_frame, corners, boundary, board_size_mm, *, dormant_ids=()):
     old = data.board
     prediction = data.current.prediction
     if prediction is None or data.units is None or old.homography is None or old.image_to_plane is None:
@@ -32,7 +32,7 @@ def prepare_recalibration(data, source_frame, corners, boundary, board_size_mm):
         if object_id not in inactive and profile.get("routed") is not True and profile.get("removed") is not True:
             active_bindings[object_id] = unit_id
 
-    unavailable = set(prediction.get("unavailable_ids", ()))
+    unavailable = set(prediction.get("unavailable_ids", ())).union(dormant_ids)
     ids, masks = [], []
     for object_id, mask in zip(prediction["object_ids"], prediction["masks"]):
         if object_id not in active_bindings or object_id in unavailable or not mask.any():

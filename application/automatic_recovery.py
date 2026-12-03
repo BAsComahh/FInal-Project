@@ -25,10 +25,14 @@ def _search_diagnostics(row):
     return diagnostics
 
 
-def create_automatic_recovery(session, auto_recovery_retry_delays=(), review_candidate_ttl=None):
+def create_automatic_recovery(session, auto_recovery_retry_delays=(), review_candidate_ttl=None, *,
+                              dormant_stop_propagation=False, tracker="edgetam"):
     from .recovery_policy import ExperimentalRecovery, validate_policy
-    delays, ttl = validate_policy(auto_recovery_retry_delays, review_candidate_ttl)
-    return ExperimentalRecovery(session, delays, ttl) if delays or ttl is not None else AutomaticRecovery(session)
+    delays, ttl = validate_policy(auto_recovery_retry_delays, review_candidate_ttl,
+                                  dormant_stop_propagation=dormant_stop_propagation, tracker=tracker)
+    if delays or ttl is not None:
+        return ExperimentalRecovery(session, delays, ttl, dormant_stop_propagation=dormant_stop_propagation)
+    return AutomaticRecovery(session)
 
 
 class AutomaticRecovery:
