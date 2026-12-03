@@ -8,11 +8,16 @@ from time import perf_counter
 from . import config
 
 
+AREA_DIAGNOSTICS = ("reference_seed_area_px", "reference_seed_area_provenance", "candidate_area_ratio",
+                    "area_scale_min", "area_scale_max", "area_scale_rejected", "aligned_scores",
+                    "aligned_candidate_ids", "aligned_top_two_margin", "aligned_candidate_id",
+                    "aligned_candidate_area_ratio", "aligned_area_scale_rejected", "aligned_reason")
+
+
 def _search_diagnostics(row):
     diagnostics = {key: row.get(key) for key in ("scores", "top_two_margin", "reason", "candidate_id", "candidate_ids")}
     diagnostics.update({key: row[key] for key in (
-        "raw_candidate_count", "eligible_count", "occupied_filtered_count", "aligned_scores",
-        "aligned_candidate_ids", "aligned_top_two_margin", "aligned_reason",
+        "raw_candidate_count", "eligible_count", "occupied_filtered_count", *AREA_DIAGNOSTICS,
         "overlap_limit", "candidate_original_area", "candidate_union_overlap_pixels",
         "candidate_union_overlap_ratio", "candidate_max_neighbor_ratio", "candidate_max_neighbor_id",
         "candidate_prompt_area", "published_mask_area",
@@ -20,7 +25,15 @@ def _search_diagnostics(row):
     return diagnostics
 
 
+def create_automatic_recovery(session, auto_recovery_retry_delays=(), review_candidate_ttl=None):
+    from .recovery_policy import ExperimentalRecovery, validate_policy
+    delays, ttl = validate_policy(auto_recovery_retry_delays, review_candidate_ttl)
+    return ExperimentalRecovery(session, delays, ttl) if delays or ttl is not None else AutomaticRecovery(session)
+
+
 class AutomaticRecovery:
+    policy = None
+
     def __init__(self, session):
         self._session = session
         self.records = {}
@@ -39,19 +52,22 @@ class AutomaticRecovery:
                 self._log(uid, phase, note, self.records.get(uid, {}).get("diagnostics"))
         self._session.mark_changed()
 
-    def _log(self, uid, phase, note, diagnostics):
+    def _log(self, uid, phase, note, diagnostics, **fields):
         session = self._session
         if session.data.reference_folder is None:
             return
         entry = {"unit_id": uid, "phase": phase, "reason": note,
                  "source": session.source.metadata(), "generation": session.generation,
-                 "observation": session.data.current.prediction_metadata, "diagnostics": diagnostics}
+                 "observation": session.data.current.prediction_metadata, "diagnostics": diagnostics, **fields}
         try:
             path = Path(session.data.reference_folder) / "automatic_recovery.jsonl"
-            with path.open("a", encoding="utf-8") as stream:
-                stream.write(json.dumps(entry, ensure_ascii=False) + "\n")
+            self._append_log(path, json.dumps(entry, ensure_ascii=False) + "\n")
         except OSError as error:
             print(f"Automatic recovery log could not be written: {error}", flush=True)
+
+    def _append_log(self, path, line):
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(line)
 
     def observe(self):
         data = self._session.data
@@ -78,18 +94,22 @@ class AutomaticRecovery:
             self.records[uid] = {}
             self._phase(uid, "queued", "Waiting for one automatic search")
 
+    def _queued_ids(self):
+        return [uid for uid in self.records if self._session.data.tracking[uid].recovery_phase == "queued"]
+
     def take_request(self):
         session, data = self._session, self._session.data
         if not self.enabled or self.batch is not None or not session.worker.tracker_initialized or session.model_failed:
             return None
-        ids = [uid for uid in self.records if data.tracking[uid].recovery_phase == "queued"]
-        if not ids or data.current.prediction is None or data.current.prediction_metadata is None:
+        if data.current.prediction is None or data.current.prediction_metadata is None:
+            return None
+        ids = self._queued_ids()
+        if not ids:
             return None
         # All currently missing references guard identity conflicts; only queued IDs get a new attempt.
         targets = [{"unit_id": uid, "object_id": obj} for obj, uid in data.units.bindings.items()
                    if (state := data.tracking.get(uid)) is not None and state.active and state.status == "failed"]
-        normal = [obj for obj, uid in data.units.bindings.items()
-                  if data.tracking.get(uid) is not None and data.tracking[uid].active and data.tracking[uid].status == "tracking"]
+        normal = sorted(session._visible_geometry_ids() & data.units.bindings.keys())
         self.batch = {"cancelled": Event(), "unit_ids": ids, "targets": targets,
                       "unit_decisions": {}, "decision_lock": Lock(),
                       "reference_folder": str(data.reference_folder), "normal_ids": normal,
@@ -191,12 +211,13 @@ class AutomaticRecovery:
     def retry(self, uid):
         state = self._session.data.tracking.get(uid)
         if uid not in self.records or state is None or not state.active or state.status != "failed":
-            return
+            return False
         record = self.records[uid]
         if record.get("candidate") is not None:
             record["candidate"].cancel()
         self.records[uid] = {"explicit_retry": True}
         self._phase(uid, "queued", "User requested one new automatic search")
+        return True
 
     def invalidate(self, reason, *, reset=False):
         if self.batch is not None:
@@ -219,7 +240,8 @@ class AutomaticRecovery:
         for obj in request.get("automatic_consumed", []):
             row = rows.get(obj, {})
             failure = error or row.get("update_error") or request.get("automatic_error")
-            if valid and error is None and prediction is not None and obj in request.get("automatic_applied", []):
+            if (valid and self.current_attempt(request, row["unit_id"]) and error is None
+                    and prediction is not None and obj in request.get("automatic_applied", [])):
                 try:
                     session.data.accept_recovery(prediction, request["frame"], request["metadata"], obj,
                                               source=session.source.metadata(), disappearance_seconds=session.disappearance_seconds,
@@ -234,7 +256,7 @@ class AutomaticRecovery:
                     failure = accept_error
                     row["reason"] = str(accept_error) or type(accept_error).__name__
             if request["metadata"].get("calibration_version") == session.data.board.calibration_version:
-                session.data.fail_recovery(obj, session.source.metadata(), method="automatic", error=failure)
+                self.fail_consumed(request, obj, failure)
         self.accept(request, error or request.get("automatic_error"))
         consumed = session.worker.tracker.source_frame
         if consumed is not None:
@@ -246,3 +268,10 @@ class AutomaticRecovery:
             session.note = (f"Recovery: {unresolved} unit(s) need human input." if unresolved else
                          f"Recovery: {len(request.get('automatic_applied', []))} unit(s) recovered automatically.")
         session.mark_changed()
+
+    def current_attempt(self, request, uid):
+        return True
+
+    def fail_consumed(self, request, obj, failure):
+        session = self._session
+        session.data.fail_recovery(obj, session.source.metadata(), method="automatic", error=failure)

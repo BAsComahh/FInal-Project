@@ -35,12 +35,10 @@ def update_trays(request, prediction, *, search, stability, previous=None):
                 attempts=attempts)
             old = {**old, "trays": normal_trays, "tray_errors": normal_errors}
             request["prediction"] = old
-    if targets is not None:
-        selected = [i for i, obj in enumerate(prediction["object_ids"]) if obj in targets]
-        target = {"object_ids": [prediction["object_ids"][i] for i in selected], "masks": prediction["masks"][selected]}
-    elif kind == "facing":
-        excluded = set(prediction.get("unavailable_ids", ())) | set(prediction.get("inactive_ids", ()))
-        selected = [i for i, obj in enumerate(prediction["object_ids"]) if obj not in excluded]
+    excluded = (set(prediction.get("unavailable_ids", ())) | set(prediction.get("inactive_ids", ()))) - set(corrected)
+    if targets is not None or excluded:
+        selected = [i for i, obj in enumerate(prediction["object_ids"])
+                    if obj not in excluded and (targets is None or obj in targets)]
         target = {"object_ids": [prediction["object_ids"][i] for i in selected], "masks": prediction["masks"][selected]}
     trays, errors = fit_registered_trays(request["frame"], target, context,
         previous=previous if search != "full" else None, reuse_stable=search == "adaptive",

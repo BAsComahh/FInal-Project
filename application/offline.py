@@ -14,6 +14,7 @@ from components.tracking.edgetam import MEMORY_GATE_MODES, validate_memory_gate_
 from components.tracking.recovery import validate_overlap_limit
 
 from . import config
+from .recovery_policy import validate_policy
 
 MANIFEST = "offline.json"
 
@@ -92,7 +93,8 @@ def _sample(session, store, root, manifest, second):
 
 def run(video, registration, output, *, seconds=300, registration_video_sha256=None, registration_frame=None,
         memory_gate_mode="nominal", auto_recovery_overlap=config.AUTO_RECOVERY_OVERLAP_REJECT_RATIO,
-        profile=None, **options):
+        auto_recovery_retry_delays=(), review_candidate_ttl=None, profile=None, **options):
+    delays, ttl = validate_policy(auto_recovery_retry_delays, review_candidate_ttl)
     auto_recovery_overlap = validate_overlap_limit(auto_recovery_overlap)
     from .app import MatchApplication
 
@@ -130,7 +132,8 @@ def run(video, registration, output, *, seconds=300, registration_video_sha256=N
         match = MatchApplication(video, registration_archive=registration, output_dir=root,
                                  registration_source_proof=source_proof,
                                  offline_sampling=True, tracker="edgetam", memory_gate_mode=memory_gate_mode,
-                                 auto_recovery_overlap=auto_recovery_overlap, timing_dir=profile_dir, **options)
+                                 auto_recovery_overlap=auto_recovery_overlap, timing_dir=profile_dir,
+                                 auto_recovery_retry_delays=delays, review_candidate_ttl=ttl, **options)
     except Exception:
         if profile_reserved is not None:
             try:
@@ -154,6 +157,10 @@ def run(video, registration, output, *, seconds=300, registration_video_sha256=N
                     "history_cutoff": 0, "samples": [], "status": "partial",
                     "board": asdict(session.data.board), "roster": session.data.units.snapshot(),
                     "rules": session.data.rules.snapshot()}
+        if session.experimental_recovery:
+            recovery = session.automatic_recovery
+            manifest.update(recovery_policy=recovery.policy, recovery_policy_events=recovery.events)
+            recovery.checkpoint = lambda: _publish(root, manifest)
         if source_proof is not None:
             manifest["registration_source_verification"] = verification
             print(f"Verified registration source: {_json(verification)}", flush=True)
@@ -176,6 +183,9 @@ def run(video, registration, output, *, seconds=300, registration_video_sha256=N
             print(f"{second}/{seconds}s  source frame {index}", flush=True)
     finally:
         match.close()
+        if session.experimental_recovery:
+            session.automatic_recovery.sync_manifests()
+            session.automatic_recovery.checkpoint = None
     if store.pending_count:
         raise OSError(f"Cannot finish offline history: {store.error}")
     manifest["history_cutoff"] = store.saved_sequence
@@ -211,6 +221,10 @@ def main():
                         default=config.AUTO_RECOVERY_OVERLAP_REJECT_RATIO,
                         help="Automatic recovery overlap limit in [0, 1). Default 0.20 trims minor edge contact; 0 rejects any overlap.")
     parser.add_argument("--profile", type=Path, help="Directory for timing and tracking telemetry")
+    parser.add_argument("--auto-recovery-retry-delays", default=(), metavar="SECONDS[,SECONDS...]",
+                        help="Experiment: up to three incremental source-time delays, e.g. 10,30,60")
+    parser.add_argument("--review-candidate-ttl", metavar="SECONDS",
+                        help="Expire unattended automatic candidates this many source seconds after seeding")
     parser.add_argument("--segmentor", dest="model_id", default="facebook/sam3")
     args = vars(parser.parse_args())
     try:

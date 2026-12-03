@@ -30,6 +30,14 @@ class Recovery:
     def owns_candidate(self, candidate):
         return candidate is self._candidate
 
+    def _discard_candidate(self):
+        candidate, self._candidate = self._candidate, None
+        if candidate is not None:
+            if getattr(candidate, "owner_releases", False):
+                self._session.automatic_recovery.release_unowned(candidate)
+            else:
+                candidate.cancel()
+
     def _set_preview(self, preview):
         if preview is not self._preview:
             self._preview = preview
@@ -72,9 +80,8 @@ class Recovery:
     def clear_candidate(self):
         if self.committing:
             return CommandReceipt("rejected", self.note)
-        if self._candidate is not None:
-            self._candidate.cancel()
-        self._candidate = self.pending_prompt = None
+        self._discard_candidate()
+        self.pending_prompt = None
         self._set_preview(None)
         self.candidate_generation += 1
         self.review_unit_id = None
@@ -88,16 +95,17 @@ class Recovery:
         self.active = False
         self.review_unit_id = None
         self.manual_target = None
-        if self._candidate is not None:
-            self._candidate.cancel()
         if self.pending_binding is not None:
             self.pending_binding = None
             self.committing = False
         if force:
             self.committing = False
         if not self.committing:
-            self._candidate = self.pending_prompt = None
+            self._discard_candidate()
+            self.pending_prompt = None
             self._set_preview(None)
+        elif self._candidate is not None:
+            self._candidate.cancel()
         return CommandReceipt("accepted")
 
     def labels(self):
@@ -129,11 +137,13 @@ class Recovery:
 
     @command
     def reject(self):
-        if self.busy or self.review_unit_id is None:
+        if (not self.active or self.busy or self.review_unit_id is None or self._preview is None
+                or self._candidate is None or self._candidate.cancelled.is_set()
+                or not self._preview["prediction"]["masks"][0].any()):
             return CommandReceipt("rejected", self.note)
-        uid = self.review_unit_id
+        if not self._session.automatic_recovery.retry(self.review_unit_id):
+            return CommandReceipt("rejected", self.note)
         self.cancel()
-        self._session.automatic_recovery.retry(uid)
         self._session.mark_changed()
         return CommandReceipt("accepted")
 
@@ -200,8 +210,7 @@ class Recovery:
             source_corners, self._session.data.board.homography["matrix"], snapshot["frame"].shape,
             bounds_error="Draw the mask inside the video frame.",
         )
-        if self._candidate is not None:
-            self._candidate.cancel()
+        self._discard_candidate()
         self.candidate_generation += 1
         self.review_unit_id = None
         self._set_preview(None)
@@ -257,9 +266,7 @@ class Recovery:
             snapshot = {"frame": data.current.prediction_frame, "metadata": deepcopy(observed),
                         "raw_frame": session.prediction_raw_frame, "generation": session.generation}
             object_id, self.pending_binding = self.pending_binding, None
-            normal = [obj for obj, uid in self._session.data.units.bindings.items()
-                      if obj != object_id and self._session.data.tracking.get(uid) is not None
-                      and self._session.data.tracking[uid].active and self._session.data.tracking[uid].status == "tracking"]
+            normal = sorted((session._visible_geometry_ids() & data.units.bindings.keys()) - {object_id})
             normal_labels = {obj: self._session.data.units.bindings[obj] for obj in normal}
             return "recovery_commit", {**snapshot, "recovery_candidate": self._candidate, "recovery_object_id": object_id,
                                        "prediction": self._session.data.current.prediction,
@@ -281,7 +288,10 @@ class Recovery:
                 self._session.note = "Unit recovered with its original ID. Facing is unknown."
             elif not candidate.cancelled.is_set():
                 if request.get("recovery_consumed"):
-                    self._set_preview(None)
+                    if self.review_unit_id is None:
+                        self._set_preview(None)
+                    else:
+                        self.clear_candidate()
                     self.note = f"Recovery not applied: {error}. Clear / Retry."
                 elif (candidate.backend is not None and candidate.backend.session is not None
                       and candidate.backend.source_frame == request["metadata"]["frame_index"]
@@ -335,6 +345,10 @@ class Recovery:
                     error = failure
             if error is not None:
                 session.data.fail_recovery(object_id, session.source.metadata(), method=method, error=error)
+                if session.experimental_recovery:
+                    session.automatic_recovery.consumed_error(session.data.units.bindings[object_id])
+            elif session.experimental_recovery:
+                session.automatic_recovery.observe(f"{method}_commit")
             consumed_frame = session.worker.tracker.source_frame
             if consumed_frame is None:
                 consumed_frame = request["metadata"]["frame_index"]

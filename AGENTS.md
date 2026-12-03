@@ -123,6 +123,16 @@ already-failed unit remains failed on cancellation. Clear/retry replaces tempora
 prompt undo. Success clears the target's old facing and starts fresh settling evidence for
 that ID while preserving its anchor.
 Confirmed update failures must not reset unrelated objects.
+For every main propagation, including B08 and recovery catch-up, apply CL06
+to the backend masks independently of memory gating. On an affine rectified
+grid, the usable pixel-area ratio to the bound physical footprint is
+[0.25, 3.00] inclusive. With no verifiable nominal area, use mask presence.
+A failed ID needs three consecutive usable main observations with advancing
+source frame and time. Withhold its mask during probation. An unusable sample,
+B08 replacement, deactivation, reset or recovery commit clears the streak.
+A consumed update error locks the ID until an explicit recovery succeeds.
+Use the published masks for geometry, occupancy, display and recording.
+Keep raw memory diagnostics and isolated review observations separate.
 Automatic recovery searches once per newly failed instance. Only current Missing
 references participate in identity conflicts; already unresolved IDs are not
 silently retried. User-selected experimental defaults are cosine >= 0.70 and
@@ -138,6 +148,11 @@ retains strict 1-px rejection for ablations).
 Raw CLS matches take priority. If raw similarity or margin is insufficient,
 a 2D-aligned CLS comparison may use the same eligible candidates and
 thresholds. A raw safety rejection stays ineligible for automatic acceptance.
+After ranking and Missing-identity competition, the chosen raw or aligned
+Top-1 must have an unclipped area in [0.60, 2.00] times the registration seed
+area on the current grid. An unverified scale or an out-of-range winner goes
+to review with the occupancy-safe prompt. Keep all eligible runner-ups and
+all qualifying raw Missing claims when considering an aligned result.
 These are trial settings, not calibrated identity probabilities. A single
 candidate without a measurable margin stays for review. Processing instances
 remain internally failed but hidden from the human list; unsuccessful searches

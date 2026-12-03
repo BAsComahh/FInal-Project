@@ -127,6 +127,7 @@ class RecoveryCandidate:
         self.seed_frame = self.seed_point = None
         self.seed_prompt_added = False
         self.requires_continuity = False
+        self.owner_releases = False
 
     def seed_mask(self, tracker, frame, mask, source_frame):
         self._check()
@@ -161,7 +162,8 @@ class RecoveryCandidate:
 
     def _check(self):
         if self.cancelled.is_set():
-            self.release()
+            if not self.owner_releases:
+                self.release()
             raise ValueError("Recovery draft was cancelled")
 
     def seed(self, predictor, tracker, frame, point, source_frame):
@@ -182,7 +184,7 @@ class RecoveryCandidate:
         finally:
             sam.reset()
 
-    def advance(self, frame, source_frame):
+    def advance(self, frame, source_frame, *, enforce_continuity=True):
         self._check()
         if self.backend is None:
             raise ValueError("Add a positive point to create a candidate first")
@@ -190,9 +192,10 @@ class RecoveryCandidate:
             raise ValueError("Candidate is newer than the clicked frame. Retry on the current view.")
         if source_frame > self.backend.source_frame:
             self.prediction = self.backend.propagate(frame, source_frame=source_frame)
-        if self.requires_continuity and not self.prediction["masks"][0].any():
+        if enforce_continuity and self.requires_continuity and not self.prediction["masks"][0].any():
             self.cancel()
-            self.release()
+            if not self.owner_releases:
+                self.release()
             raise ValueError("Recovery candidate disappeared. Clear / Retry on the current frame.")
         self._check()
         return self.prediction

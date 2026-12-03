@@ -312,6 +312,10 @@ class EdgeTamTracker:
         self._registration_seeds = {}
         self._seed_pixel_areas = {}
 
+    def seed_pixel_areas(self):
+        """Snapshot original registration areas expressed in this tracker's grid."""
+        return self._seed_pixel_areas.copy()
+
     def transfer_registration_seeds(self, previous, homography):
         """Activate registration references in a successfully initialized B08 tracker."""
         self._registration_homography = registration = previous._registration_homography
@@ -319,7 +323,8 @@ class EdgeTamTracker:
         self._seed_pixel_areas = {}
         if registration is None or homography is None:
             return
-        mapping = np.asarray(homography["matrix"]) @ registration["inverse_matrix"]
+        matrix = np.asarray(homography["matrix"], dtype=float)
+        mapping = matrix @ registration["inverse_matrix"]
         if not np.isfinite(mapping).all() or mapping[2, 2] == 0:
             return
         mapping = mapping / mapping[2, 2]
@@ -327,22 +332,25 @@ class EdgeTamTracker:
             return
         width, height = homography["output_size"]
         candidates = set(self.object_ids) | set(self._recoverable_ids)
-        if (np.allclose(mapping, np.eye(3), atol=1e-5)
+        if ((np.array_equal(matrix, registration.get("matrix")) or np.array_equal(mapping, np.eye(3)))
                 and (width, height) == registration["output_size"]):
             self._seed_pixel_areas = {obj: seeds[obj][0] for obj in candidates if obj in seeds}
             return
-        scale = abs(float(np.linalg.det(mapping[:2, :2])))
+        (a, b), (c, d) = mapping[:2, :2]
+        scale = abs(float(a * d - b * c))
         if not np.isfinite(scale) or scale <= 0:
             return
         for obj in candidates:
             if obj not in seeds:
                 continue
             area, (x0, y0, x1, y1) = seeds[obj]
+            # A foreground pixel occupies a full cell centered at its integer coordinate.
+            x0, y0, x1, y1 = x0 - 0.5, y0 - 0.5, x1 + 0.5, y1 + 0.5
             try:
                 corners = transform_points([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], mapping)
             except ValueError:
                 continue
-            if (corners > 0).all() and (corners < (width - 1, height - 1)).all():
+            if (corners > -0.5).all() and (corners < (width - 0.5, height - 0.5)).all():
                 self._seed_pixel_areas[obj] = area * scale
 
     def _infer(self, frame, session, object_ids, index, source_frame, *,

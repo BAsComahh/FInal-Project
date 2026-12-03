@@ -20,14 +20,17 @@ from .contracts import (command, CommandReceipt, FrameRef, MatchSnapshot, BoardS
 class MatchApplication:
     def __init__(self, video, *, units=None, calibration=None, board_size_in=None, registration_archive=None,
                  registration_source_proof=None, memory_gate_mode="nominal",
-                 auto_recovery_overlap=config.AUTO_RECOVERY_OVERLAP_REJECT_RATIO, **options):
+                 auto_recovery_overlap=config.AUTO_RECOVERY_OVERLAP_REJECT_RATIO,
+                 auto_recovery_retry_delays=(), review_candidate_ttl=None, **options):
         data = GameData()
         configure_board(data, calibration, board_size_in)
         data.units = UnitRoster.load(units if units is not None else DEFAULT_UNITS)
         if units is None or Path(units).resolve() == DEFAULT_UNITS:
             data.units = data.units.with_list("A", data.units.payload, source=str(DEFAULT_UNITS))
         self._session = MatchSession(video, data, sample=self.sample, memory_gate_mode=memory_gate_mode,
-                                     auto_recovery_overlap=auto_recovery_overlap, **options)
+                                     auto_recovery_overlap=auto_recovery_overlap,
+                                     auto_recovery_retry_delays=auto_recovery_retry_delays,
+                                     review_candidate_ttl=review_candidate_ttl, **options)
         self.registration = self._session.registration
         self.calibration = self._session.calibration
         self.recovery = self._session.recovery
@@ -189,7 +192,7 @@ class MatchApplication:
     @command
     def close(self):
         if self._session.closed:
-            return
+            return self._session.close()
         self.replay.close()
         self.geometry.close()
         self.calibration.cancel_recalibration()

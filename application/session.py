@@ -10,7 +10,7 @@ from components.tracking.recovery import validate_overlap_limit
 from components.tracking.status import validate_disappearance_seconds
 from components.motion_history import MotionRecorder
 from . import config
-from .automatic_recovery import AutomaticRecovery
+from .automatic_recovery import create_automatic_recovery
 from .calibration import Calibration
 from .recovery import Recovery
 from .registration import Registration
@@ -23,7 +23,10 @@ class MatchSession:
                  inference_fps=config.DEFAULT_INFERENCE_FPS, output_dir=None,
                  profile=False, timing_dir=None, tray_search=config.DEFAULT_TRAY_SEARCH, tracker=config.DEFAULT_TRACKER,
                  tracker_model=None, tracker_cache=None, offline_sampling=False, memory_gate_mode="nominal",
-                 auto_recovery_overlap=config.AUTO_RECOVERY_OVERLAP_REJECT_RATIO):
+                 auto_recovery_overlap=config.AUTO_RECOVERY_OVERLAP_REJECT_RATIO,
+                 auto_recovery_retry_delays=(), review_candidate_ttl=None):
+        self.automatic_recovery = create_automatic_recovery(self, auto_recovery_retry_delays, review_candidate_ttl)
+        self.experimental_recovery = self.automatic_recovery.policy is not None
         if seconds is not None and (seconds <= 0 or not np.isfinite(seconds)):
             raise ValueError("seconds must be positive")
         if inference_fps is not None and (inference_fps <= 0 or not np.isfinite(inference_fps)):
@@ -39,7 +42,8 @@ class MatchSession:
         self._fault_file = open_fault_log(self.output_dir)
         self.worker = TaskWorker(model_id, device, profile=profile, timing_dir=timing_dir, tray_search=tray_search,
                                  tracker=tracker, tracker_model=tracker_model, tracker_cache=tracker_cache,
-                                 memory_gate_mode=memory_gate_mode, auto_recovery_overlap=self.auto_recovery_overlap)
+                                 memory_gate_mode=memory_gate_mode, auto_recovery_overlap=self.auto_recovery_overlap,
+                                 recovery_policy=self.automatic_recovery.policy)
         self.trays = TrayWorker(tray_search, self.worker.tray_stability)
         self.worker.submit("load", generation=0)
         self.source = None
@@ -79,7 +83,6 @@ class MatchSession:
         self.registration = Registration(self, sample)
         self.calibration = Calibration(self, sample)
         self.recovery = Recovery(self, sample)
-        self.automatic_recovery = AutomaticRecovery(self)
         self.next_inference_time = 0.0
         self.last_submitted_frame = -1
         self.retired_histories = []
@@ -291,6 +294,14 @@ class MatchSession:
         self.playing = True
 
     def schedule(self, now=None):
+        try:
+            self._schedule(now)
+        finally:
+            if self.experimental_recovery:
+                # Only this scheduling pass may dispatch against the accepted main observation.
+                self.automatic_recovery.main_ready = False
+
+    def _schedule(self, now):
         registration, calibration = self.registration, self.calibration
         now = perf_counter() if now is None else now
         self.worker.facing_fronts = deepcopy(self.data.rules.fronts) if self.data.rules.track_facing else {}
@@ -298,6 +309,8 @@ class MatchSession:
                                        if uid in self.data.tracking and
                                        (not self.data.tracking[uid].active or self.data.tracking[uid].status == "failed")}
         self.automatic_recovery.observe()
+        observation = self.data.current.prediction or {}
+        self.pending_trays.difference_update(observation.get("unavailable_ids", ()), observation.get("inactive_ids", ()))
         if self.worker.busy or self.closed:
             return
         if calibration.submit_pending():
@@ -462,8 +475,9 @@ class MatchSession:
                     prediction = error = None
                 elif request.get("recovery_candidate") is not None and self.recovery is not None:
                     self.recovery.accept(request, request.get("candidate_result"), request.get("candidate_error"))
-                self.automatic_recovery.accept_propagation(request)
-                if self.recovery is not None:
+                if not self.experimental_recovery:
+                    self.automatic_recovery.accept_propagation(request)
+                if self.recovery is not None and not self.experimental_recovery:
                     for candidate, result, failure in request.get("automatic_updates", []):
                         if self.recovery.owns_candidate(candidate):
                             self.recovery.accept({**request, "recovery_candidate": candidate}, result, failure)
@@ -493,7 +507,9 @@ class MatchSession:
                     accepted = self.data.accept_observation(
                         prediction, request["frame"], request["metadata"],
                         disappearance_seconds=self.disappearance_seconds if self.registration_locked else None,
-                        resume_visible_masks=propagation)
+                        resume_visible_masks=propagation,
+                        dormant_ids=({uid for uid, episode in self.automatic_recovery.episodes.items()
+                                      if episode.dormant} if self.experimental_recovery else ()))
                     if accepted:
                         if request["kind"] != "propagate":
                             self.worker.commit_facing(request)
@@ -502,6 +518,9 @@ class MatchSession:
                         if propagation:
                             if recovery_target is not None and recovery_target.status == "tracking":
                                 self.recovery.cancel()
+                            if self.experimental_recovery:
+                                self.automatic_recovery.accepted_main(request)
+                                self.automatic_recovery.accept_propagation(request)
                             self._queue_geometry(request)
                         if request["kind"] == "recalibrate":
                             self._geometry_visible = self._visible_geometry_ids()
@@ -534,6 +553,8 @@ class MatchSession:
                     self.startup_ready = True
                     self.capture_facing_references()
                     self.note = "Saved registration loaded. Start video when ready."
+            elif self.experimental_recovery:
+                self.automatic_recovery.discard_result(request)
         if self.playing:
             target = min(self.end_index, self.play_start_frame + int((now - self.play_start) * self.source.fps))
             if target > self.source.frame_index:
@@ -602,20 +623,30 @@ class MatchSession:
 
     def close(self):
         if self.closed:
+            if self.experimental_recovery:
+                self.automatic_recovery.sync_manifests()
             return
         self.closed = True
-        self.automatic_recovery.invalidate("Session closed", reset=True)
-        if self.recovery is not None:
-            self.recovery.cancel(force=True)
-        self.playing = False
-        self.data.finish_motion("session_closed", self.source.metadata())
-        self.source.close()
-        self.worker.close()
-        self.trays.close()
-        for store in self._history_stores():
-            if not store.close():
-                print(f"History not saved on exit: {store.path}: {store.pending_count} updates remain in RAM; "
-                      f"they will be lost when the process exits. {store.error}", file=sys.stderr, flush=True)
-        write_runtime_diagnostics(self, "session_closed")
-        close_fault_log(self._fault_file)
-        self._fault_file = None
+        try:
+            try:
+                self.automatic_recovery.invalidate("Session closed", reset=True)
+            finally:
+                if self.recovery is not None:
+                    self.recovery.cancel(force=True)
+            self.playing = False
+            self.data.finish_motion("session_closed", self.source.metadata())
+        finally:
+            self.worker.close()
+            if self.experimental_recovery and self.worker.request is not None:
+                self.automatic_recovery.discard_result(self.worker.request, joined=True)
+            self.source.close()
+            self.trays.close()
+            for store in self._history_stores():
+                if not store.close():
+                    print(f"History not saved on exit: {store.path}: {store.pending_count} updates remain in RAM; "
+                          f"they will be lost when the process exits. {store.error}", file=sys.stderr, flush=True)
+            write_runtime_diagnostics(self, "session_closed")
+            close_fault_log(self._fault_file)
+            self._fault_file = None
+        if self.experimental_recovery:
+            self.automatic_recovery.sync_manifests()

@@ -4,6 +4,9 @@ from pathlib import Path
 
 # Source-video seconds of consecutive missing-mask observations before failure.
 TRACKING_DISAPPEARANCE_SECONDS = 10.0
+CL06_MIN_AREA_RATIO = 0.25
+CL06_MAX_AREA_RATIO = 3.00
+D05_RECOVERY_CONSECUTIVE_OBSERVATIONS = 3
 DEFAULT_TRACKER = "edgetam"
 DEFAULT_INFERENCE_FPS = 1
 DEFAULT_TRAY_SEARCH = "adaptive"
@@ -16,6 +19,8 @@ TRAY_FAILED_RETRY_SECONDS = 5.0
 AUTO_RECOVERY_ENABLED = True  # EdgeTAM only; other trackers keep their failure display.
 AUTO_RECOVERY_SIMILARITY = 0.70
 AUTO_RECOVERY_MARGIN = 0.10
+AUTO_RECOVERY_MIN_AREA_RATIO = 0.60
+AUTO_RECOVERY_MAX_AREA_RATIO = 2.00
 AUTO_RECOVERY_PROMPT = "miniature"
 AUTO_RECOVERY_DETECTION_THRESHOLD = 0.30
 # Trial overlap guard for manual/reviewed recovery commits; minor edge contact below this ratio is trimmed.

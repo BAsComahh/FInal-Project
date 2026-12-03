@@ -2,6 +2,7 @@
 
 from dataclasses import asdict, dataclass
 import heapq
+import math
 
 import numpy as np
 
@@ -77,6 +78,50 @@ def _work_lengths(size, config):
     lengths["search_width"] = percent_to_length(config.search_pct, float(size[0]), name="search_pct")
     lengths["search_depth"] = percent_to_length(config.search_pct, float(size[1]), name="search_pct")
     return lengths
+
+
+def _row_interval(row, width, height):
+    """Enclose a homogeneous row on [-1, width] x [-1, height]."""
+    a, b, c = map(float, row)
+    x = (-a, a * width)
+    y = (-b, b * height)
+    lo = math.nextafter(min(x), -math.inf) + math.nextafter(min(y), -math.inf)
+    hi = math.nextafter(max(x), math.inf) + math.nextafter(max(y), math.inf)
+    return (math.nextafter(math.nextafter(lo, -math.inf) + c, -math.inf),
+            math.nextafter(math.nextafter(hi, math.inf) + c, math.inf))
+
+
+def _work_box_inside_frame(view, image_shape):
+    height, width = view["mask"].shape
+    rows = [_row_interval(row, float(width), float(height)) for row in view["work_to_image"]]
+    if not all(math.isfinite(value) for interval in rows for value in interval):
+        return False
+    denominator = rows[2]
+    if denominator[0] <= 0 <= denominator[1]:
+        return False
+    for numerator, length in zip(rows[:2], (image_shape[1], image_shape[0])):
+        quotients = [n / d for n in numerator for d in denominator]
+        lo = math.nextafter(min(quotients), -math.inf)
+        hi = math.nextafter(max(quotients), math.inf)
+        # The scorer also represents the continuous frame boundary in float32.
+        if length < 1 or not (0.0 <= lo <= hi <= min(length - 1, float(np.float32(length - 1)))):
+            return False
+    return True
+
+
+def _area_prune_reason(view, image_shape, config):
+    mask_area = int(np.count_nonzero(view["mask"]))
+    area = float(view["size"][0]) * float(view["size"][1])
+    if not math.isfinite(area) or area <= 0:
+        return None
+    if config.min_mask_iou > 0 and mask_area > area:
+        # mask_scores rounds M + visible_area before subtracting the intersection.
+        denominator_floor = max(1.0, float(mask_area) - math.ulp(2.0 * mask_area))
+        if area / denominator_floor < config.min_mask_iou:
+            return "mask_area_too_large"
+    if min(1.0, mask_area / area) <= config.min_mask_fill and _work_box_inside_frame(view, image_shape):
+        return "mask_area_too_small"
+    return None
 
 
 def _search_beam(seeds, scorer, method, rounds):
@@ -263,10 +308,32 @@ def fit_tray(image, mask, size, *, image_to_plane=None, config=None, initial_cor
     margin = percent_to_length(config.roi_margin_pct, 1, name="roi_margin_pct")
     view = make_work_view(image, mask, size, image_to_plane, config.max_work_size, margin)
     lengths = _work_lengths(view["size"], config)
+    reason = _area_prune_reason(view, image.shape, config)
+    if reason is None:
+        result = _search_work_view(view, image.shape, config, lengths, initial_corners)
+    else:
+        if config.mode == "auto" and initial_corners is not None:
+            # A pruned local fit must still reject an unprojectable seed.
+            transform_points(initial_corners, view["image_to_work"])
+        result = {"success": False, "best": None, "stages": [], "raw_lines_work": [],
+                  "candidate_lines_work": [], "corner_candidates_work": [], "area_prune_reason": reason}
+    return {**result, "needs_review": True,
+            "coordinate_space": "image_pixels" if image_to_plane is None else "calibrated_plane",
+            "requested_size": size.tolist(), "corner_order": "cyclic; width follows reported angle",
+            "config": asdict(config),
+            "percentage_basis": {"local_lengths": "tray_short_side_work_px",
+                                 "tray_short_side_work_px": float(min(view["size"])),
+                                 "search": "tray_width_and_depth_work_px", "tray_size_work_px": view["size"].tolist(),
+                                 "roi_margin": "bbox_max_span_padding_and_tray_diagonal_radius_multiplier"},
+            "resolved_lengths_work_px": lengths,
+            "image_to_work": view["image_to_work"].tolist(), "work_size": list(view["mask"].shape[::-1])}
+
+
+def _search_work_view(view, image_shape, config, lengths, initial_corners):
     local = initial_corners is not None and config.mode == "auto"
     raw, lines = line_pool(view, config, lengths, merge=not local)
     corners = [] if local else find_corners(lines, config, view["mask"].shape, lengths)
-    scorer = TrayScorer(view, raw, image.shape, config, lengths)
+    scorer = TrayScorer(view, raw, image_shape, config, lengths)
     stages, chosen = [], None
     for method in (("local", "corner", "edge", "mask") if local else ("corner", "edge", "mask")):
         if config.mode != "auto" and config.mode != method:
@@ -295,16 +362,7 @@ def fit_tray(image, mask, size, *, image_to_plane=None, config=None, initial_cor
     if chosen is None:
         available = [stage["top"][0] for stage in stages if stage["top"]]
         chosen = max(available, key=lambda item: item["mask_fill"]) if available else None
-    return {"success": success, "needs_review": True, "best": chosen,
-            "coordinate_space": "image_pixels" if image_to_plane is None else "calibrated_plane",
-            "requested_size": size.tolist(), "corner_order": "cyclic; width follows reported angle",
-            "config": asdict(config), "stages": stages,
-            "percentage_basis": {"local_lengths": "tray_short_side_work_px",
-                                 "tray_short_side_work_px": float(min(view["size"])),
-                                 "search": "tray_width_and_depth_work_px", "tray_size_work_px": view["size"].tolist(),
-                                 "roi_margin": "bbox_max_span_padding_and_tray_diagonal_radius_multiplier"},
-            "resolved_lengths_work_px": lengths,
-            "image_to_work": view["image_to_work"].tolist(), "work_size": list(view["mask"].shape[::-1]),
+    return {"success": success, "best": chosen, "stages": stages,
             "raw_lines_work": raw.tolist(), "candidate_lines_work": lines.tolist(),
             "corner_candidates_work": [{"point": c["point"].tolist(), "line_indices": c["line_indices"],
                                          "strength": c["strength"]} for c in corners]}

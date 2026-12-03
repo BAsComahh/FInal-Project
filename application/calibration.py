@@ -156,6 +156,8 @@ class Calibration:
         if self._context is None:
             return CommandReceipt("accepted", self._session.note)
         self._context = None
+        if self._session.experimental_recovery:
+            self._session.automatic_recovery.recalibration_cancelled()
         self._session.note = "Recalibration cancelled; previous calibration and tracking retained."
         return CommandReceipt("accepted")
 
@@ -249,6 +251,8 @@ class Calibration:
         self._session.next_inference_time = perf_counter() + self._session.inference_interval
         self._session.pending_trays.clear()
         self._session.generation += 1
+        if self._session.experimental_recovery:
+            self._session.automatic_recovery.recalibrated(request["metadata"])
         self._context = None
 
     @command

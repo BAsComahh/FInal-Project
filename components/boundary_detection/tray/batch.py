@@ -64,6 +64,7 @@ def fit_registered_trays(frame, prediction, context, *, previous=None, reuse_sta
                     check.update(tray_mask_iou=iou, tray_mask_fill=fill)
                     reuse = iou >= config.min_mask_iou and fill > config.min_mask_fill
                 if reuse:
+                    prior = {key: value for key, value in prior.items() if key != "area_prune_reason"}
                     if corners is not None:
                         tray = deepcopy(prior)
                         tray.update(method="stable_reuse", fit_method=prior.get("fit_method", prior["method"]),
@@ -101,6 +102,8 @@ def fit_registered_trays(frame, prediction, context, *, previous=None, reuse_sta
                     fit_sample=sample,
                     observation_frame_index=source_frame, reuse_check=check, attempted=True,
                     seconds=perf_counter() - started, error=errors.get(object_id))
+                if "area_prune_reason" in result:
+                    attempts[object_id]["area_prune_reason"] = result["area_prune_reason"]
         except (ValueError, cv2.error) as error:
             errors[object_id] = str(error)
             if attempts is not None and sample is not None:

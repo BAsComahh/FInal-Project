@@ -2,7 +2,11 @@
 
 from copy import deepcopy
 from dataclasses import dataclass
-from math import isfinite
+from math import isfinite, ulp
+
+import numpy as np
+
+from application import config
 
 
 @dataclass
@@ -18,6 +22,48 @@ class UnitTracking:
     recovery_phase: str | None = None
     recovery_note: str | None = None
     recovery_update_error: str | None = None
+    usable_streak: int = 0
+
+
+def nominal_pixel_areas(context):
+    """Convert bound physical footprints to the current affine rectified grid."""
+    if not context:
+        return {}
+    mapping = np.asarray(context.get("image_to_plane"), dtype=float)
+    if mapping.shape != (3, 3) or not np.isfinite(mapping).all() or mapping[2, 2] == 0:
+        return {}
+    with np.errstate(over="ignore", invalid="ignore"):
+        mapping = mapping / mapping[2, 2]
+        if not np.isfinite(mapping).all() or not np.allclose(mapping[2, :2], 0, atol=1e-12):
+            return {}
+        (a, b), (c, d) = mapping[:2, :2]
+        scale = abs(float(a * d - b * c))
+    if not isfinite(scale) or scale <= 0:
+        return {}
+    areas = {}
+    for obj, (width, depth) in context.get("sizes", {}).items():
+        if width is None or depth is None or not (isfinite(width) and isfinite(depth) and width > 0 and depth > 0):
+            continue
+        area = float(width) * float(depth) / scale
+        if isfinite(area) and area > 0:
+            areas[obj] = area
+    return areas
+
+
+def within_area_bounds(ratio, low, high):
+    """Allow a few double-precision rounding steps at inclusive area thresholds."""
+    return low - 4 * ulp(low) <= ratio <= high + 4 * ulp(high)
+
+
+def usable_propagation(prediction, nominal_areas):
+    """Publish owned masks without altering backend results or score order."""
+    masks = prediction["masks"].copy()
+    for index, obj in enumerate(prediction["object_ids"]):
+        if obj in nominal_areas:
+            ratio = np.count_nonzero(masks[index]) / nominal_areas[obj]
+            if not within_area_bounds(ratio, config.CL06_MIN_AREA_RATIO, config.CL06_MAX_AREA_RATIO):
+                masks[index] = False
+    return {**prediction, "masks": masks}
 
 
 def validate_disappearance_seconds(value):
@@ -26,7 +72,8 @@ def validate_disappearance_seconds(value):
     return float(value)
 
 
-def update_tracking(records, roster, prediction, metadata, disappearance_seconds, *, resume_visible_masks=False):
+def update_tracking(records, roster, prediction, metadata, disappearance_seconds, *, resume_visible_masks=False,
+                    dormant_ids=()):
     """Annotate raw results, with same-ID mask return enabled for live propagation."""
     timeout = validate_disappearance_seconds(disappearance_seconds)
     stamp = metadata["timestamp_seconds"]
@@ -42,26 +89,36 @@ def update_tracking(records, roster, prediction, metadata, disappearance_seconds
         record = records.setdefault(unit_id, UnitTracking())
         active = profile.get("routed") is not True and profile.get("removed") is not True
         if not active:
+            record.usable_streak = 0
             record.active = False
             inactive.append(object_id)
             continue
         if not record.active and record.status != "failed":
             record.status, record.disappeared_time, record.frame_index = "tracking", None, -1
         record.active = True
-        if (frame_index > record.frame_index
-                or (frame_index == record.frame_index and version > record.calibration_version)):
-            record.visibility = object_id in visible
+        new_frame = frame_index > record.frame_index
+        fresh = new_frame and (record.timestamp_seconds is None or stamp > record.timestamp_seconds)
+        replacement = version > record.calibration_version
+        if replacement:
+            record.usable_streak = 0
+        if new_frame or (frame_index == record.frame_index and replacement):
+            usable = object_id in visible
             record.frame_index = frame_index
-            record.timestamp_seconds = float(stamp)
+            record.timestamp_seconds = max(float(stamp), record.timestamp_seconds or 0.0)
             record.calibration_version = version
-            if record.visibility and (record.status != "failed" or
-                                      resume_visible_masks and record.recovery_update_error is None):
+            if not usable or unit_id in dormant_ids:
+                record.usable_streak = 0
+            elif record.status == "failed" and resume_visible_masks and fresh and record.recovery_update_error is None:
+                record.usable_streak += 1
+            if usable and (record.status != "failed" or record.usable_streak >= config.D05_RECOVERY_CONSECUTIVE_OBSERVATIONS):
                 record.status, record.disappeared_time = "tracking", None
+                record.usable_streak = 0
                 record.recovery_phase = record.recovery_note = None
-            elif not record.visibility and record.status != "failed":
+            elif not usable and record.status != "failed":
                 if record.disappeared_time is None:
                     record.disappeared_time = float(stamp)
                 record.status = "failed" if stamp - record.disappeared_time >= timeout else "pending"
+            record.visibility = usable and record.status == "tracking"
             tray = prediction.get("trays", {}).get(object_id)
             if record.status == "tracking" and record.visibility and tray is not None:
                 record.last_accepted_position = {
@@ -72,4 +129,9 @@ def update_tracking(records, roster, prediction, metadata, disappearance_seconds
                 }
         if record.status != "tracking" or object_id not in visible:
             unavailable.append(object_id)
-    return {**prediction, "unavailable_ids": unavailable, "inactive_ids": inactive}
+    masks = prediction["masks"]
+    withheld = [i for i, obj in enumerate(prediction["object_ids"]) if obj in unavailable and obj in visible]
+    if withheld:
+        masks = masks.copy()
+        masks[withheld] = False
+    return {**prediction, "masks": masks, "unavailable_ids": unavailable, "inactive_ids": inactive}
