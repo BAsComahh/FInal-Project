@@ -330,8 +330,8 @@ class Recovery:
                 return
             error = ValueError("Confirmed update was invalidated after the backend consumed it.")
         if request["kind"] == "recovery_commit" and consumed:
-            session.trays.invalidate((request["recovery_object_id"],))
             object_id = request["recovery_object_id"]
+            session.invalidate_recovery_trays((object_id,))
             method = (request.get("prompt") or {}).get("method", "manual")
             if error is None:
                 try:

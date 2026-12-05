@@ -239,7 +239,7 @@ class AutomaticRecovery:
         session = self._session
         valid = self.valid(request)
         if request.get("automatic_consumed"):
-            session.trays.invalidate(request["automatic_consumed"])
+            session.invalidate_recovery_trays(request["automatic_consumed"])
         rows = {row["object_id"]: row for row in request.get("automatic_rows", ())}
         for obj in request.get("automatic_consumed", []):
             row = rows.get(obj, {})

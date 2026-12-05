@@ -341,6 +341,8 @@ class TaskWorker:
         if self.tracker_name == "edgetam":
             gate_main = self.memory_gate_mode == "cond_only" or request.get("gate_live_memory")
             options["memory_gate_mode"] = self.memory_gate_mode if gate_main else "off"
+            if request.get("tray_core_references") is not None:
+                options["tray_core_references"] = request["tray_core_references"]
         areas = (nominal_pixel_areas(request["tray_context"])
                  if request["metadata"].get("coordinate_space") == "rectified_table_pixels" else {})
         if options.get("memory_gate_mode") in ("nominal", "cond_only"):
@@ -674,7 +676,7 @@ class TaskWorker:
                tray_context=None, raw_frame=None, calibration_token=None, recovery_candidate=None, recovery_object_id=None,
                automatic_request=None, automatic_candidates=(), previous_trays=None, tray_epoch=None,
                tray_attempts=None, tracking=None, tray_ids=None, tray_versions=None, gate_live_memory=False,
-               registration_homography=None):
+               registration_homography=None, tray_core_references=None):
         if self.busy:
             raise RuntimeError("A SAM3 request is already in flight")
         self.request = {"kind": kind, "frame": frame.copy() if frame is not None else None,
@@ -687,6 +689,7 @@ class TaskWorker:
                         "recovery_candidate": recovery_candidate, "recovery_object_id": recovery_object_id,
                         "automatic_request": automatic_request, "automatic_candidates": tuple(automatic_candidates),
                         "tray_epoch": tray_epoch, "tray_attempts": tray_attempts, "tracking": tracking,
+                        "tray_core_references": tray_core_references,
                         "tray_ids": tray_ids, "tray_versions": tray_versions, "gate_live_memory": gate_live_memory,
                         "facing_references": dict(self.facing_references), "facing_excluded": tuple(self.facing_excluded),
                         "facing_fronts": deepcopy(self.facing_fronts), "facing_states": deepcopy(self.facing_states),

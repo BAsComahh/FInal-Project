@@ -14,6 +14,7 @@ from pathlib import Path
 import numpy as np
 
 from application import config
+from application.tray_core_guard import apply_tray_core_guard
 from components.homography import transform_points
 from components.torch_runtime import bind_cuda_device, default_device, resolve_device
 from . import enable_tracking_dependencies
@@ -375,7 +376,7 @@ class EdgeTamTracker:
                 self._seed_pixel_areas[obj] = area * scale
 
     def _infer(self, frame, session, object_ids, index, source_frame, *,
-               apply_non_overlapping_constraints=True, prune=True):
+               apply_non_overlapping_constraints=True, prune=True, tray_core_references=None):
         from contextlib import nullcontext
         import torch
         from torch.nn.attention import SDPBackend, sdpa_kernel
@@ -404,7 +405,8 @@ class EdgeTamTracker:
                 if (len(output_ids) != len(object_ids) or set(output_ids) != set(object_ids)
                         or outputs.frame_idx != index):
                     raise RuntimeError("EdgeTAM returned inconsistent object IDs or frame index")
-                order = [output_ids.index(obj_id) for obj_id in object_ids]
+                output_rows = {obj: row for row, obj in enumerate(output_ids)}
+                order = [output_rows[obj] for obj in object_ids]
                 masks = self.processor.post_process_masks(
                     [outputs.pred_masks], original_sizes=inputs.original_sizes, binarize=True,
                     apply_non_overlapping_constraints=apply_non_overlapping_constraints,
@@ -422,6 +424,29 @@ class EdgeTamTracker:
                     if logits.numel() != len(object_ids):
                         raise RuntimeError("EdgeTAM returned inconsistent object presence scores")
                     prediction["object_score_logits"] = logits[order].detach().float().cpu().tolist()
+                if tray_core_references is not None:
+                    post_process = self.processor.post_process_masks
+
+                    def positive_mask(obj, roi):
+                        row = output_rows[obj]
+                        positive = post_process(
+                            [outputs.pred_masks[row:row + 1]], original_sizes=inputs.original_sizes,
+                            binarize=True, apply_non_overlapping_constraints=False,
+                        )[0]
+                        if tuple(positive.shape) != (1, 1, *frame.shape[:2]):
+                            raise ValueError("Unexpected EdgeTAM owner positivity shape")
+                        return positive[0, 0][roi].detach().cpu().numpy()
+
+                    try:
+                        masks, diagnostics = apply_tray_core_guard(
+                            frame, object_ids, prediction["masks"], tray_core_references, positive_mask,
+                        )
+                    except Exception as error:
+                        prediction["tray_core_guard"] = {"error": str(error)}
+                    else:
+                        prediction["tray_core_guard"] = diagnostics
+                        if diagnostics["touched_ids"]:
+                            prediction["_tray_core_masks"] = masks
                 if prune:
                     prune_video_session(session, self.model, index)
             return prediction
@@ -690,7 +715,8 @@ class EdgeTamTracker:
                 self.index, self.source_frame, self._last_frame = index, source_frame, last_frame
             raise
 
-    def propagate(self, frame, *, source_frame=None, tray_pixel_areas=None, memory_gate_mode="nominal"):
+    def propagate(self, frame, *, source_frame=None, tray_pixel_areas=None, memory_gate_mode="nominal",
+                  tray_core_references=None):
         """Consume a later frame and apply the selected non-conditioning memory gate."""
         validate_memory_gate_mode(memory_gate_mode)
         if self.session is None:
@@ -713,7 +739,8 @@ class EdgeTamTracker:
         try:
             # Dense indices describe processed frames, including when sampling a video.
             index = self.index + 1
-            prediction = self._infer(frame, self.session, self.object_ids, index, source_frame)
+            optional = {"tray_core_references": tray_core_references} if tray_core_references is not None else {}
+            prediction = self._infer(frame, self.session, self.object_ids, index, source_frame, **optional)
             areas = self._seed_pixel_areas if memory_gate_mode == "seed" else (tray_pixel_areas or {})
             minimum_ratio = config.EDGETAM_MEMORY_GATE_MIN_AREA_RATIO
             maximum_ratio = config.EDGETAM_MEMORY_GATE_MAX_AREA_RATIO
@@ -745,4 +772,7 @@ class EdgeTamTracker:
         self.index += 1
         self.source_frame = source_frame
         self._last_frame = frame.copy()
+        publication = prediction.pop("_tray_core_masks", None)
+        if publication is not None:
+            prediction["masks"] = publication
         return prediction

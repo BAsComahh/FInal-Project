@@ -22,7 +22,7 @@
 | 2026-12-03 | [Step 3 全场三臂对照](2026-12-03_step3-fullmatch-3arm-6537s/REPORT.md) | 托盘剪枝、恢复门控、延迟补搜与休眠 | 3a＋3b 保留为 Live 默认。3c 的 7 次延迟接回均接对，21 次休眠中有 10 次棋子仍在场，继续显式启用。 | `outputs/icf-step3{ab,abc}-fullmatch-6537s/` |
 | 2026-12-03 | [优化失败，未解决 mask 蚕食](2026-12-03_condonly-dormantstop-ab-6537s/REPORT.md) | 只保留条件记忆时，休眠棋子是否退出主传播 | 本场墙钟缩短 11.7%，有三处局部轮廓改善；未确认停传播救回邻居，晚段两例正确身份跟踪变差。 | 两份 `outputs/icf-step3abc-condonly*-6537s/` 结果包 |
 | 2026-12-04 | [A8.1 失追取证与续跑核验](2026-12-04_arm-c-checkpoint-reproduction/REPORT.md) | 验证续跑忠实度，定位 A8.1 的分数与像素归属变化 | 技术记录。八段共 602 个观测与连续输出一致。+2332，A8.1 托盘内有 5,336 个正分像素输给 B9.1，随后 CL06 清零。 | 原录像看 Arm C，取证包在 `data/icf-evidence.tar.gz` |
-| 2026-12-05 | [固定底座防串占](2026-12-05_arm-c-guard-issue-matrix/REPORT.md) | 同一个门卫的[首轮 A8.1 对照](2026-12-05_arm-c-tray-core-guard/REPORT.md)与多场景复验 | ICF 首轮看 A8.1、贴邻和真实让位，多场景看 A11.1、A4.1 和 B5.1／B5.2。B5.2 核心错占减少，连续失追仍存在。本机长测可看到 +6177。 | Windows 长测和两批 ICF 取证 |
+| 2026-12-05 | [固定底座防串占](2026-12-05_arm-c-guard-issue-matrix/REPORT.md) | 指定核心的[历史 ICF 对照](2026-12-05_arm-c-tray-core-guard/REPORT.md)与 [Live 自动取锚的本机验收](#live-vs-fixed-windows) | 已默认接入常规 Live EdgeTAM。本机 +2300～2380 的 81 个观测中，A8.1 和 B9.1 的掩膜新旧一致。历史对照中的 B5.2 持续失追。本机长测可看至 +6177。 | [默认入口核验](2026-12-05_arm-c-guard-issue-matrix/REPORT.md#live-default-guard) · [本机逐秒结果](2026-12-05_arm-c-guard-issue-matrix/data/live-vs-fixed-windows/published-seed-core.csv) |
 | 2026-12-05 | [恢复掩膜写入裁剪](2026-12-05_a5-recovery-anchor/REPORT.md) | A5.1 → B3.1，本机只裁剪一次恢复掩膜的短样本 | 侵入观测 86 → 2，B3.1 位置校验通过的托盘 0 → 49。[A5.1 首次失追取证](2026-12-05_a5-recovery-anchor/REPORT.md#loss-onset) | `data/` 含开关回放、恢复写入与失追证据 |
 | 2026-12-05 | [近期记忆面积上限对照](2026-12-05_nominal-memory-ceiling/REPORT.md) | 固定底座防串占基线下 1.35 与 1.40 | 1.40 已采用为名义门控默认上限。本机 +724 A5.1 主传播 0 → 3,587 像素，+791 侵入 B3.1 底座 430 → 0。贴邻和真实让位通过，B3.1 仍会失追。 | [配对回放与量化证据](2026-12-05_nominal-memory-ceiling/data/RUN_RECORD.md) |
 
@@ -98,6 +98,17 @@ $video = 'inputs/Ja5-2RIOBXU_full.mp4'
 <a id="short-replay"></a>
 
 ## 短样本对照
+
+<a id="live-vs-fixed-windows"></a>
+
+### 2026-12-05 · 指定底座门卫与 Live 自动取锚
+
+两组本机回放都从 +2300 秒开始，轴上的 **32～33 秒**和 **68～69 秒**分别对应历史 ICF 的蚕食和短暂接回。本机两组在这段录像中都一直跟住 A8.1。第一行是旧门卫，第二行是 Live 门卫。 [配对结果](2026-12-05_arm-c-guard-issue-matrix/REPORT.md#live-vs-fixed-windows)
+
+```powershell
+& $python -m frontend.qt $video --offline 'experiments/2026-12-05_nominal-memory-ceiling/data/a8-135/output'
+& $python -m frontend.qt $video --offline 'experiments/2026-12-05_arm-c-guard-issue-matrix/data/live-vs-fixed-windows/live-auto/output'
+```
 
 ### 2026-12-05 · 近期记忆面积上限对照
 

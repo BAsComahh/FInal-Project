@@ -151,6 +151,7 @@
   - [x] 新版 `issues/mask guard/` 中 A5.1 → B3.1 的本机短窗对照。+791 在无门卫本机基线同样出现。+734 依据原位外观裁剪一次 A5.1 的自动恢复提示，B3.1 位置校验通过的托盘 0 → 49，A5.1 侵入 B3.1 参考托盘的观测 86 → 2。按用户决定归档为个案取证，实战研究优先初次失追。[实验与回放](experiments/2026-12-05_a5-recovery-anchor/REPORT.md)
   - [x] A5.1 失追的单条记忆对照。+720 普通记忆在本机被拒、ICF 写入。本机从同一 +380 检查点分支，只恢复这一条记忆，使 +724 的主传播从 0 → 3,554 像素，跟住至 +738，避免 +734 的过宽自动恢复。[逐秒结果](experiments/2026-12-05_a5-recovery-anchor/REPORT.md#memory-720)
   - [x] 本机名义面积上限 1.35／1.40 配对。1.40 保住 +720～820 的 A5.1 掩膜，+791 B3.1 参考底座的侵入 430 → 0。+2300 既有贴邻和让位短窗通过，历史 A8.1 错占在本机未复现，B3.1 后段仍会失追。用户据此采用 1.40 作为默认上限。[上限对照](experiments/2026-12-05_nominal-memory-ceiling/REPORT.md)
+  - [x] 常规 Live EdgeTAM 默认启用固定底座防串占。自动取锚通过真实 A8.1 分数和 B8.1 让位验证。本轮以本机配对验收，+2300～2380 的 81 个观测中 A8.1 和 B9.1 新旧掩膜一致。相似棋子换位与跨场持续跟踪留作后续场景。 [Live 验收](experiments/2026-12-05_arm-c-guard-issue-matrix/REPORT.md#live-default-guard) · [本机配对](experiments/2026-12-05_arm-c-guard-issue-matrix/REPORT.md#live-vs-fixed-windows)
   - [ ] 隔离 A5.1 在 +720 跨过面积门槛的上游原因。同一原片的 OpenCV 与独立 FFmpeg 路径产生不同像素，需在同一设备和检查点下只切换解码输入，区分输入、此前模型状态与跨设备推理差异。[解码核验](experiments/2026-12-05_a5-recovery-anchor/REPORT.md#loss-onset)
   - [x] 已完成 `cond_only` 整场消融。Arm A 在普通追踪帧均未留存非条件记忆时仍复现相邻吞并；注册与成功恢复的条件记忆保留。英雄串号与恢复轨迹之间的因果关系仍未确定。[A/B 报告与 Arm A 逐帧补查](experiments/2026-12-03_condonly-dormantstop-ab-6537s/REPORT.md)
   - §2.1.7 已接入同一 worker 中经过逐位验证的 SAM3 ViT 存储共享。RX 7900 XT 实拍帧对照省下 1.662 GiB 已分配显存，点提示、隔离种子、文字检测及排序一致，验证了整组回退及 R。启动峰值约 5 GiB，原生桌面和长局待测。

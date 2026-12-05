@@ -55,6 +55,10 @@ EdgeTAM 使用已安装 `Sam2VideoProcessor` 的 `input_masks` API 和持久流�
 
 Live 与离线默认的 EdgeTAM `nominal` 用拉正图中当前 mask 面积除以军表底座的投影面积。离线 `seed` 用注册掩膜面积作分母。两种模式共用 0.85–1.40 的含端点范围，在 [application/config.py](../../application/config.py) 用 `EDGETAM_MEMORY_GATE_MIN_AREA_RATIO` 和 `EDGETAM_MEMORY_GATE_MAX_AREA_RATIO` 调整。超出时从该对象的当帧非条件记录移除空间记忆和对象指针。缺少有效面积基准时照常写入。门控在模型前向和 mask 后处理结束后执行，当帧输出和条件种子沿用原流程。 [上限配对实验](../../experiments/2026-12-05_nominal-memory-ceiling/REPORT.md)
 
+## Live 固定底座防串占
+
+常规 Live EdgeTAM 主传播默认启用 `EDGETAM_TRAY_CORE_GUARD_ENABLED`。守卫用同帧稳定托盘和当前画面验证旧位置，限制独占底座核心内的掩膜争抢。旧位置发生变化时当帧释放，已接受的参考最多保留 40 源秒。掩膜归属修正作用在原生记忆门控之后、CL06 之前。将配置值设为 `False` 可关闭。 [开关和试验阈值](../../application/config.py) · [验证结果](../../experiments/2026-12-05_arm-c-guard-issue-matrix/REPORT.md#live-default-guard)
+
 ## 单次自动恢复
 
 恢复 mask 只清除目标旧正面，不直接恢复方向可信性；有初始 F 参考时，独立的 [DVMNet 辅助选边](../../frontend/README.md#dvmnet-辅助正面) 可在匹配观测重新选择当前托盘正面边。该组件失败不重置追踪会话。
