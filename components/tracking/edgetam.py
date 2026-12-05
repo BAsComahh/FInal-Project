@@ -13,6 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
+from application import config
 from components.homography import transform_points
 from components.torch_runtime import bind_cuda_device, default_device, resolve_device
 from . import enable_tracking_dependencies
@@ -714,6 +715,8 @@ class EdgeTamTracker:
             index = self.index + 1
             prediction = self._infer(frame, self.session, self.object_ids, index, source_frame)
             areas = self._seed_pixel_areas if memory_gate_mode == "seed" else (tray_pixel_areas or {})
+            minimum_ratio = config.EDGETAM_MEMORY_GATE_MIN_AREA_RATIO
+            maximum_ratio = config.EDGETAM_MEMORY_GATE_MAX_AREA_RATIO
             memory_gate = {}
             for obj, mask in zip(prediction["object_ids"], prediction["masks"]):
                 area = int(np.count_nonzero(mask))
@@ -726,7 +729,7 @@ class EdgeTamTracker:
                     ratio = area / denominator
                 elif memory_gate_mode == "cond_only":
                     provenance = "cond_only"
-                if memory_gate_mode == "cond_only" or (ratio is not None and not 0.85 <= ratio <= 1.35):
+                if memory_gate_mode == "cond_only" or (ratio is not None and not minimum_ratio <= ratio <= maximum_ratio):
                     outputs = self.session.output_dict_per_obj[self.session.obj_id_to_idx(obj)]
                     if index not in outputs["cond_frame_outputs"]:
                         # HF 5.18 stores both spatial features and pointers in this entry.

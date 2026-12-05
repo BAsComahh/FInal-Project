@@ -53,7 +53,7 @@ EdgeTAM 使用已安装 `Sam2VideoProcessor` 的 `input_masks` API 和持久流�
 
 ## Live 近期记忆
 
-Live 与离线默认的 EdgeTAM `nominal` 传播用拉正图中当前 mask 面积除以军表底座的投影面积。比值在 0.85–1.40（含端点）时照常写入。超出时从该对象的当帧非条件记录移除空间记忆和对象指针。缺少尺寸或统一的仿射面积比例时沿用原写入行为。门控在模型前向和 mask 后处理结束后执行，当帧输出和条件种子沿用原流程。离线 `seed` 对照用注册掩膜面积作分母，范围为 0.85–1.35。参见 [项目思路](../../项目思路.md)与[上限配对实验](../../experiments/2026-12-05_nominal-memory-ceiling/REPORT.md)。
+Live 与离线默认的 EdgeTAM `nominal` 用拉正图中当前 mask 面积除以军表底座的投影面积。离线 `seed` 用注册掩膜面积作分母。两种模式共用 0.85–1.40 的含端点范围，在 [application/config.py](../../application/config.py) 用 `EDGETAM_MEMORY_GATE_MIN_AREA_RATIO` 和 `EDGETAM_MEMORY_GATE_MAX_AREA_RATIO` 调整。超出时从该对象的当帧非条件记录移除空间记忆和对象指针。缺少有效面积基准时照常写入。门控在模型前向和 mask 后处理结束后执行，当帧输出和条件种子沿用原流程。 [上限配对实验](../../experiments/2026-12-05_nominal-memory-ceiling/REPORT.md)
 
 ## 单次自动恢复
 

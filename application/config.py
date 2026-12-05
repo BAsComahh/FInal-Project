@@ -10,6 +10,11 @@ D05_RECOVERY_CONSECUTIVE_OBSERVATIONS = 3
 DEFAULT_TRACKER = "edgetam"
 DEFAULT_INFERENCE_FPS = 1
 DEFAULT_TRAY_SEARCH = "adaptive"
+
+# Inclusive area-ratio bounds for retaining ordinary EdgeTAM memory.
+EDGETAM_MEMORY_GATE_MIN_AREA_RATIO = 0.85
+EDGETAM_MEMORY_GATE_MAX_AREA_RATIO = 1.40
+
 # Trial mask-stability gates, relative to the last actual rectangle fit.
 TRAY_STABLE_CENTROID_PCT = 5.0
 TRAY_STABLE_MIN_MASK_IOU = 0.90

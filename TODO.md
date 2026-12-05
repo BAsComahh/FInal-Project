@@ -133,7 +133,7 @@
 主要证据：[SAM 视频接口](components/sam3/video/predictor.py)、[串行任务](application/task_worker.py)、[运行层](application/session.py)。
 
 - [x] T01 SAM3 完成初始 mask 注册，默认 EdgeTAM 接收同帧 mask／object ID 后持续传播；显式 `--tracker sam3|cutie` 保留对照。启动时加载所选模型，后台推理与源帧率播放解耦；2026-11-06 已统一 CLI、运行层和 worker 的默认值。
-  - §4.2 已接入常规 Live EdgeTAM，离线默认复用。名义面积比 0.85–1.40（含端点）时保留非条件记忆。首版受控 Live 回归覆盖边界、缺基准和多目标隔离，Qt 离屏用 CPU 真实权重检查了两个连续传播帧和一次同帧人工提示。2026-12-05 根据配对结果将默认上限从 1.35 改为 1.40。[上限对照](experiments/2026-12-05_nominal-memory-ceiling/REPORT.md)
+  - §4.2 已接入常规 Live EdgeTAM，离线默认复用。2026-12-05 根据配对结果采用上限 1.40，`nominal` 与 `seed` 共用 [0.85, 1.40]，上下限集中在 [应用配置](application/config.py)。首版受控 Live 回归覆盖边界、缺基准和多目标隔离，Qt 离屏用 CPU 真实权重检查了两个连续传播帧和一次同帧人工提示。 [上限对照](experiments/2026-12-05_nominal-memory-ceiling/REPORT.md)
 - [x] T02 区分源视频帧号、会话帧号、显示帧与推理快照；携带时间及素材来源，旧注册代次的异步结果不会覆盖新注册。
   - 显式 --tracker sam3 的传播异常会清理部分写入的会话。RX 7900 XT 真实权重和 30 单位实拍存档在 Qt 离屏验证了异常提示、连续源帧和上一有效观测，失败观测不写历史，R 重置并重新加载存档后可再次接纳传播观测。原生窗口及长局待验。默认 SDPA 与强制 MATH 同帧对照后保留默认策略。
   - 2026-11-27 全局审查 1.11.2 已修。跳帧、读取或定位失败后保留最后发布的帧及元数据，下次读取不同帧先验证绝对定位。游标故障注入、已知帧 AVI 和实拍 MP4 经 OpenCV 像素对照通过，重复帧请求复用已发布图。
