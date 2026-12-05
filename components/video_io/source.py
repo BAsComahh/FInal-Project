@@ -11,6 +11,7 @@ import cv2
 class VideoSource:
     def __init__(self, path):
         self.path = Path(path).resolve()
+        self.metadata_path = self.path
         if not self.path.is_file():
             raise FileNotFoundError(f"Video not found: {self.path}")
         self.capture = cv2.VideoCapture(str(self.path))
@@ -71,7 +72,7 @@ class VideoSource:
         return frame
 
     def metadata(self):
-        result = {"type": "video", "video": str(self.path), "frame_index": self.frame_index,
+        result = {"type": "video", "video": str(self.metadata_path), "frame_index": self.frame_index,
                   "timestamp_seconds": self.frame_index / self.fps if self.frame_index >= 0 else None, "fps": self.fps}
         offset = self.provenance.get("source_start_seconds")
         if result["timestamp_seconds"] is not None and isinstance(offset, (int, float)) and math.isfinite(offset):

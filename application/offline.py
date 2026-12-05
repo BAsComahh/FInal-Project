@@ -53,7 +53,7 @@ def _drain(match, done):
         sleep(.004)
 
 
-def _sample(session, store, root, manifest, second):
+def _sample(session, store, root, manifest, second, *, render_only=False):
     data, current = session.data, session.data.current
     prediction, metadata = current.prediction, current.prediction_metadata
     frame_index = session.source.frame_index
@@ -66,7 +66,7 @@ def _sample(session, store, root, manifest, second):
                    if key in tray}
              for obj, tray in prediction.get("trays", {}).items()
              if aligned and tray.get("observation_frame_index") == frame_index}
-    if not aligned:
+    if not aligned and not render_only:
         # A failed batch cannot carry an earlier tray into this observation.
         data.record_history(source=metadata, observation=({**prediction, "trays": {}},
                             current.prediction_frame, metadata))
@@ -93,7 +93,8 @@ def _sample(session, store, root, manifest, second):
 
 def run(video, registration, output, *, seconds=300, registration_video_sha256=None, registration_frame=None,
         memory_gate_mode="nominal", auto_recovery_overlap=config.AUTO_RECOVERY_OVERLAP_REJECT_RATIO,
-        auto_recovery_retry_delays=(), review_candidate_ttl=None, dormant_stop_propagation=False, tracker="edgetam", profile=None, **options):
+        auto_recovery_retry_delays=(), review_candidate_ttl=None, dormant_stop_propagation=False,
+        tracker="edgetam", profile=None, checkpoint_at=(), resume_checkpoint=None, **options):
     delays, ttl = validate_policy(auto_recovery_retry_delays, review_candidate_ttl,
                                   dormant_stop_propagation=dormant_stop_propagation, tracker=tracker)
     auto_recovery_overlap = validate_overlap_limit(auto_recovery_overlap)
@@ -107,16 +108,39 @@ def run(video, registration, output, *, seconds=300, registration_video_sha256=N
     archive = archive.parent if archive.is_file() else archive
     if root.is_relative_to(archive):
         raise ValueError("Keep offline output outside the original registration archive")
+    capture_at = tuple(checkpoint_at)
+    if any(type(second) is not int or not 0 <= second <= seconds for second in capture_at):
+        raise ValueError("Checkpoint seconds must be within the forward run")
+    if len(capture_at) != len(set(capture_at)):
+        raise ValueError("Checkpoint seconds must be unique")
+    checkpointing = bool(capture_at or resume_checkpoint is not None)
+    resume = None
+    if checkpointing:
+        if tracker != "edgetam":
+            raise ValueError("Offline checkpoints require --tracker edgetam")
+        from . import offline_checkpoint as checkpoints
+
+        if resume_checkpoint is not None:
+            resume = Path(resume_checkpoint).resolve()
+            if capture_at or registration_video_sha256 is not None or registration_frame is not None:
+                raise ValueError("Resume uses the checkpoint's registration proof and performs no checkpoint capture")
+            if root.is_relative_to(resume):
+                raise ValueError("Keep resumed output outside the immutable checkpoint")
     if (registration_video_sha256 is None) != (registration_frame is None):
         raise ValueError("Specify both the trusted registration video SHA-256 and frame, or neither")
     profile_dir = None if profile is None else Path(profile).resolve()
     if profile_dir is not None:
+        if resume is not None and profile_dir.is_relative_to(resume):
+            raise ValueError("Keep resumed telemetry outside the immutable checkpoint")
         if profile_dir.is_relative_to(archive):
             raise ValueError("Keep offline profile telemetry outside the original registration archive")
         if (profile_dir / "run.json").exists() or (profile_dir / "observations.jsonl").exists():
             raise ValueError("Use a new offline profile directory to avoid mixing telemetry across runs")
     source_proof = None if registration_frame is None else (registration_frame, registration_video_sha256)
     identity = video_identity(video) if source_proof is None else None
+    guards = (checkpoints.source_guard(archive, identity, video_path=video)
+              if checkpointing and identity is not None else None)
+    restored = checkpoints.inspect(resume, guards) if resume is not None else None
     root.mkdir(parents=True)
     (root / "samples").mkdir()
     profile_reserved = None
@@ -130,7 +154,9 @@ def run(video, registration, output, *, seconds=300, registration_video_sha256=N
         except FileExistsError as error:
             raise ValueError("Use a new offline profile directory to avoid mixing telemetry across runs") from error
     try:
-        match = MatchApplication(video, registration_archive=registration, output_dir=root,
+        match = MatchApplication(video, registration_archive=registration if resume is None else None, output_dir=root,
+                                 offline_resume_frame=None if restored is None else restored["frame"],
+                                 checkpoint_models=checkpointing,
                                  registration_source_proof=source_proof,
                                  offline_sampling=True, tracker=tracker, memory_gate_mode=memory_gate_mode,
                                  auto_recovery_overlap=auto_recovery_overlap, timing_dir=profile_dir,
@@ -148,15 +174,20 @@ def run(video, registration, output, *, seconds=300, registration_video_sha256=N
     store = session.data.history_store
     manifest = None
     try:
+        if restored is not None:
+            # The constructor has only loaded weights and decoded the saved raw frame.
+            _drain(match, lambda: session.worker.models_loaded and not session.worker.busy)
+            store = checkpoints.restore(session, resume, restored, checkpoints.runtime_guard(session))
         fps, start = session.source.fps, session.registration_start_frame
         if fps < 1:
             raise ValueError("The source frame rate is too low for independent 1 Hz samples")
         verification = session.data.current.prediction_metadata.get("registration_source_verification")
         if source_proof is not None:
             identity = {"bytes": session.source.path.stat().st_size, "sha256": verification["video_sha256"]}
-        manifest = {"version": 1, "video": identity, "fps": fps, "start_frame": start,
+        origin_second = 0 if restored is None else restored["second"]
+        manifest = {"version": 1, "video": identity, "fps": fps, "start_frame": session.source.frame_index,
                     "requested_seconds": seconds, "history": store.path.relative_to(root).as_posix(),
-                    "history_cutoff": 0, "samples": [], "status": "partial",
+                    "history_cutoff": store.saved_sequence, "samples": [], "status": "partial",
                     "board": asdict(session.data.board), "roster": session.data.units.snapshot(),
                     "rules": session.data.rules.snapshot()}
         if session.experimental_recovery:
@@ -166,33 +197,69 @@ def run(video, registration, output, *, seconds=300, registration_video_sha256=N
         if source_proof is not None:
             manifest["registration_source_verification"] = verification
             print(f"Verified registration source: {_json(verification)}", flush=True)
+        if checkpointing:
+            manifest["source_grid"] = {"start_frame": start, "second_offset": origin_second}
+            manifest["checkpoints"] = []
+            if restored is not None:
+                manifest["resumed_from"] = {key: restored[key] for key in ("frame", "second", "history_cutoff",
+                                                                            "policy_cutoff")}
         _publish(root, manifest)
-        _drain(match, lambda: session.startup_ready and not session.worker.busy)
-        index = start + floor(fps)
-        if index <= session.end_index:
-            receipt = match.start()
-            if receipt.status == "rejected":
-                raise ValueError(receipt.reason)
-            _drain(match, lambda: session.worker.tracker_initialized and not session.pending_play and not session.worker.busy)
-        _sample(session, store, root, manifest, 0)
+        if restored is None:
+            _drain(match, lambda: session.startup_ready and not session.worker.busy)
+            index = start + floor(fps)
+            if index <= session.end_index:
+                receipt = match.start()
+                if receipt.status == "rejected":
+                    raise ValueError(receipt.reason)
+                _drain(match, lambda: session.worker.tracker_initialized and not session.pending_play
+                       and not session.worker.busy and (not checkpointing or not session.trays.busy))
+        if capture_at:
+            if guards is None:
+                guards = checkpoints.source_guard(archive, identity, video_path=video)
+            guards["runtime"] = checkpoints.runtime_guard(session)
+
+        def take_sample(second):
+            _sample(session, store, root, manifest, second, render_only=restored is not None and second == 0)
+            if second in capture_at:
+                path, meta = checkpoints.save(session, root / "checkpoints", second, guards)
+                manifest["checkpoints"].append({"path": path.relative_to(root).as_posix(),
+                                                **{key: meta[key] for key in ("second", "frame", "history_cutoff",
+                                                                              "policy_cutoff")}})
+                _publish(root, manifest)
+                print(f"Checkpoint +{second}s, source frame {meta['frame']}: {path}", flush=True)
+
+        take_sample(0)
         for second in range(1, seconds + 1):
-            index = start + floor(second * fps)
+            index = start + floor((origin_second + second) * fps)
             if index > session.end_index:
                 break
             session.request_offline_frame(index)
             _drain(match, lambda: not session.worker.busy and not session.trays.busy and not session._offline_pending_frame)
-            _sample(session, store, root, manifest, second)
+            take_sample(second)
             print(f"{second}/{seconds}s  source frame {index}", flush=True)
+        if checkpointing:
+            if session.experimental_recovery:
+                recovery.sync_manifests()
+                manifest["recovery_policy_events"] = list(recovery.events)
+                manifest["recovery_policy_cutoff"] = recovery._seq
+            manifest["status"] = "complete" if len(manifest["samples"]) == seconds + 1 else "source_end"
+            missing = set(capture_at) - {entry["second"] for entry in manifest["checkpoints"]}
+            if missing:
+                raise ValueError(f"Source ended before requested checkpoints: {sorted(missing)}")
+            _publish(root, manifest)
     finally:
+        if checkpointing and session.experimental_recovery:
+            session.automatic_recovery.checkpoint = None
         match.close()
         if session.experimental_recovery:
             session.automatic_recovery.sync_manifests()
             session.automatic_recovery.checkpoint = None
-    if store.pending_count:
-        raise OSError(f"Cannot finish offline history: {store.error}")
-    manifest["history_cutoff"] = store.saved_sequence
-    manifest["status"] = "complete" if len(manifest["samples"]) == seconds + 1 else "source_end"
-    _publish(root, manifest)
+    if not checkpointing:
+        if store.pending_count:
+            raise OSError(f"Cannot finish offline history: {store.error}")
+        manifest["history_cutoff"] = store.saved_sequence
+        manifest["status"] = "complete" if len(manifest["samples"]) == seconds + 1 else "source_end"
+        _publish(root, manifest)
     return root
 
 
@@ -212,7 +279,13 @@ def main():
     parser.add_argument("video", type=Path)
     parser.add_argument("--registration", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True, help="New result directory")
-    parser.add_argument("--seconds", type=int, default=300, help="Source seconds after registration (default 300)")
+    parser.add_argument("--seconds", type=int, default=300,
+                        help="Source seconds after registration or the restored sample (default 300)")
+    checkpoint = parser.add_mutually_exclusive_group()
+    checkpoint.add_argument("--checkpoint-at", type=int, action="append", default=[], metavar="SECOND",
+                            help="Save a complete EdgeTAM checkpoint at this original 1 Hz offset. Repeat for multiple.")
+    checkpoint.add_argument("--resume-checkpoint", type=Path, metavar="DIR",
+                            help="Resume a trusted checkpoint with a fresh process and a new output directory.")
     parser.add_argument("--registration-video-sha256", help="Trusted SHA-256 of the independently verified original video")
     parser.add_argument("--registration-frame", type=int, help="Trusted original registration frame; requires its video SHA-256")
     parser.add_argument("--device", help="Torch device for the batch")

@@ -43,9 +43,12 @@ class OfflineViewer:
         self.fps = manifest["fps"]
         self.duration = manifest["requested_seconds"]
         self.first = manifest["start_frame"]
+        grid = manifest.get("source_grid", {"start_frame": self.first, "second_offset": 0})
+        self._grid_start, self._grid_offset = grid["start_frame"], grid["second_offset"]
         self.samples = manifest["samples"]
         self.sample_frames = tuple(row["frame"] for row in self.samples)
-        if (self.sample_frames[0] != self.first or any(type(index) is not int for index in self.sample_frames)
+        if (self._grid_frame(0) != self.first or self.sample_frames[0] != self.first
+                or any(type(index) is not int for index in self.sample_frames)
                 or any(a >= b for a, b in zip(self.sample_frames, self.sample_frames[1:]))
                 or any(row["second"] != i for i, row in enumerate(self.samples))):
             raise ValueError("Invalid offline sample sequence")
@@ -78,7 +81,8 @@ class OfflineViewer:
             if (not np.isclose(self.source.fps, self.fps, rtol=0, atol=1e-6)
                     or not 0 <= self.first <= self.samples[-1]["frame"] < self.source.frame_count):
                 raise ValueError("Offline timeline and local source disagree")
-            self._playback_end = min(self.duration, (self.source.frame_count - self.first) / self.fps)
+            self._playback_end = min(self.duration, (self.source.frame_count - self._grid_start) / self.fps
+                                     - self._grid_offset)
             self._seek(0.0)
         except Exception:
             self.source.close()
@@ -103,9 +107,12 @@ class OfflineViewer:
         homography = self._board.homography
         return cv2.warpPerspective(raw, np.asarray(homography["matrix"]), homography["output_size"])
 
+    def _grid_frame(self, seconds):
+        return self._grid_start + floor((self._grid_offset + seconds) * self.fps)
+
     def _seek(self, seconds):
         current = self.data.current
-        video_index = min(self.first + floor(seconds * self.fps), self.source.frame_count - 1)
+        video_index = min(self._grid_frame(seconds), self.source.frame_count - 1)
         slot = bisect_right(self.sample_frames, video_index) - 1
         observation_index = self.sample_frames[slot]
         # Read a crossed observation before the display frame so forward playback
@@ -246,7 +253,7 @@ class OfflineViewer:
                                                       for f in fields(TrackingSnapshot)})
                              for uid,state in self.data.tracking.items()}),
             reference_folder=self.root, fps=self.fps,
-            end_index=min(self.first + floor(self.duration * self.fps), self.source.frame_count - 1),
+            end_index=min(self._grid_frame(self.duration), self.source.frame_count - 1),
             playing=self._playing, pending_play=False, closed=self.closed, registration_locked=True,
             startup_ready=True, model_failed=False, model_loaded=False, tracker_name="edgetam",
             tracker_initialized=False, facing_error=None, load_progress=None, inference_fps=1,

@@ -22,7 +22,8 @@ class MatchSession:
     def __init__(self, video, data, *, sample, model_id="facebook/sam3", device=None, start=0, seconds=None,
                  inference_fps=config.DEFAULT_INFERENCE_FPS, output_dir=None,
                  profile=False, timing_dir=None, tray_search=config.DEFAULT_TRAY_SEARCH, tracker=config.DEFAULT_TRACKER,
-                 tracker_model=None, tracker_cache=None, offline_sampling=False, memory_gate_mode="nominal",
+                 tracker_model=None, tracker_cache=None, offline_sampling=False, offline_resume_frame=None,
+                 checkpoint_models=False, memory_gate_mode="nominal",
                  auto_recovery_overlap=config.AUTO_RECOVERY_OVERLAP_REJECT_RATIO,
                  auto_recovery_retry_delays=(), review_candidate_ttl=None, dormant_stop_propagation=False):
         self.automatic_recovery = create_automatic_recovery(self, auto_recovery_retry_delays, review_candidate_ttl,
@@ -47,11 +48,20 @@ class MatchSession:
                                  recovery_policy=self.automatic_recovery.policy, dormant_stop_propagation=dormant_stop_propagation,
                                  dormant_snapshot=self.automatic_recovery.dormant_object_ids if dormant_stop_propagation else None)
         self.trays = TrayWorker(tray_search, self.worker.tray_stability)
-        self.worker.submit("load", generation=0)
         self.source = None
         try:
+            if checkpoint_models:
+                from .offline_checkpoint import pin_model_sources
+
+                pin_model_sources(self.worker)
+            self.worker.submit("load", generation=0)
             self.source = VideoSource(video)
-            self.data.current.frame = self.source.read_at(start)
+            if offline_resume_frame is None:
+                self.data.current.frame = self.source.read_at(start)
+            elif not offline_sampling or not 0 <= offline_resume_frame < self.source.frame_count:
+                raise ValueError("Invalid offline checkpoint source frame")
+            else:
+                self.data.current.frame = self.source.read_frame(offline_resume_frame)
         except Exception:
             if self.source is not None:
                 self.source.close()
@@ -75,7 +85,7 @@ class MatchSession:
         self.generation = 0
         self.needs_reset = False
         self.needs_load = False
-        self.needs_prepare = True
+        self.needs_prepare = offline_resume_frame is None
         self.startup_ready = False
         self.model_failed = self.closed = self.playing = False
         self.pending_play = False
