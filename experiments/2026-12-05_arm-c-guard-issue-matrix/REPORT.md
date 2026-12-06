@@ -69,6 +69,14 @@ A8.1 检查使用已归档的局部互斥前分数，覆盖已取证的争议区
 
 A8.1 和 B9.1 的发布掩膜在两组全段逐像素一致。A8.1 始终保有托盘和全部 4,321 个参考核心像素，B9.1 在该核心内始终为 0。新版在 51 个观测中调整了其他单位的掩膜。本机两组均未出现 A8.1 失追，因此这个窗口只验证了 A8.1 持续跟踪和底座归属的一致性。按用户决定，本轮以本机结果验收，+2368 秒的短暂接回保留为 ICF 历史观察。 [本机回放](../README.md#live-vs-fixed-windows) · [运行记录](data/live-vs-fixed-windows/RUN_RECORD.md) · [逐秒结果](data/live-vs-fixed-windows/published-seed-core.csv) · [ICF 历史观察](../2026-12-05_arm-c-tray-core-guard/REPORT.md)
 
+<a id="live-fullmatch-windows"></a>
+
+## 新版门卫本机全场验收
+
+2026-12-05 在 Windows RX 7900 XT 上以 `7ec12e8` 从原始登记帧 216000 跑到 608220。沿用 Arm C 的 `nominal` 门控、休眠停追和恢复设定，近期记忆面积使用默认区间 [0.85, 1.40]。本次启动器让 1 Hz 离线运行走 Live 的自动取锚门卫，并对 Windows 临时拒绝替换清单做有限重试。结果清单为 `complete`，6,538 个逐秒样本齐全，原生回放校验通过 131 个历史步骤。运行日志只有 Transformers 弃用警告。[运行配置](data/live-fullmatch-windows/run.json) · [回放命令](../README.md#live-guard-fullmatch-windows)
+
+2026-12-06 用户人工复查认为，本场主要的相邻掩膜蚕食已基本消失，剩余个案可通过人工移除单位缓解，因此将这版设为后续优化基线。Mage 反复失追和 B5 掩膜扩散作为独立问题待查。这是同一场录像的人工验收结论。
+
 ## 本机回放与终止位置
 
 本机原计划跑到 +6537，实际保存 +0～6177 共 6,178 个逐秒观测，包含所有指定窗口。+6177 样本和历史已经写好，但 Windows 在将 `offline.json.tmp` 替换为 `offline.json` 时返回 `WinError 5` 并结束这次推理，最后 360 秒缺少观测。关闭会话时保存的原清单仍标为 `partial`。SQLite `integrity_check` 返回 `ok`，清单的逻辑历史截至序号 7,028。隔离夹具复现了其他句柄以不共享删除的方式打开目标文件时的同一错误，释放句柄后同一次替换成功。实际运行中持有句柄的进程未知。

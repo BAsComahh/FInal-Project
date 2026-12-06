@@ -22,7 +22,7 @@
 | 2026-12-03 | [Step 3 全场三臂对照](2026-12-03_step3-fullmatch-3arm-6537s/REPORT.md) | 托盘剪枝、恢复门控、延迟补搜与休眠 | 3a＋3b 保留为 Live 默认。3c 的 7 次延迟接回均接对，21 次休眠中有 10 次棋子仍在场，继续显式启用。 | `outputs/icf-step3{ab,abc}-fullmatch-6537s/` |
 | 2026-12-03 | [优化失败，未解决 mask 蚕食](2026-12-03_condonly-dormantstop-ab-6537s/REPORT.md) | 只保留条件记忆时，休眠棋子是否退出主传播 | 本场墙钟缩短 11.7%，有三处局部轮廓改善；未确认停传播救回邻居，晚段两例正确身份跟踪变差。 | 两份 `outputs/icf-step3abc-condonly*-6537s/` 结果包 |
 | 2026-12-04 | [A8.1 失追取证与续跑核验](2026-12-04_arm-c-checkpoint-reproduction/REPORT.md) | 验证续跑忠实度，定位 A8.1 的分数与像素归属变化 | 技术记录。八段共 602 个观测与连续输出一致。+2332，A8.1 托盘内有 5,336 个正分像素输给 B9.1，随后 CL06 清零。 | 原录像看 Arm C，取证包在 `data/icf-evidence.tar.gz` |
-| 2026-12-05 | [固定底座防串占](2026-12-05_arm-c-guard-issue-matrix/REPORT.md) | 指定核心的[历史 ICF 对照](2026-12-05_arm-c-tray-core-guard/REPORT.md)与 [Live 自动取锚的本机验收](#live-vs-fixed-windows) | 已默认接入常规 Live EdgeTAM。本机 +2300～2380 的 81 个观测中，A8.1 和 B9.1 的掩膜新旧一致。历史对照中的 B5.2 持续失追。本机长测可看至 +6177。 | [默认入口核验](2026-12-05_arm-c-guard-issue-matrix/REPORT.md#live-default-guard) · [本机逐秒结果](2026-12-05_arm-c-guard-issue-matrix/data/live-vs-fixed-windows/published-seed-core.csv) |
+| 2026-12-05～06 | [固定底座防串占](2026-12-05_arm-c-guard-issue-matrix/REPORT.md) | 默认 Live 门卫的本机整场验收、[同检查点配对](#live-vs-fixed-windows)和[历史 ICF 对照](2026-12-05_arm-c-tray-core-guard/REPORT.md) | 用户目视确认本场蚕食基本消失，选用 `7ec12e8` 本机全场为后续基线。Mage 反复失追和 B5 掩膜扩散待查。 | [全场回放 +0～6537](#live-guard-fullmatch-windows) · [本机逐秒配对](2026-12-05_arm-c-guard-issue-matrix/data/live-vs-fixed-windows/published-seed-core.csv) |
 | 2026-12-05 | [恢复掩膜写入裁剪](2026-12-05_a5-recovery-anchor/REPORT.md) | A5.1 → B3.1，本机只裁剪一次恢复掩膜的短样本 | 侵入观测 86 → 2，B3.1 位置校验通过的托盘 0 → 49。[A5.1 首次失追取证](2026-12-05_a5-recovery-anchor/REPORT.md#loss-onset) | `data/` 含开关回放、恢复写入与失追证据 |
 | 2026-12-05 | [近期记忆面积上限对照](2026-12-05_nominal-memory-ceiling/REPORT.md) | 固定底座防串占基线下 1.35 与 1.40 | 1.40 已采用为名义门控默认上限。本机 +724 A5.1 主传播 0 → 3,587 像素，+791 侵入 B3.1 底座 430 → 0。贴邻和真实让位通过，B3.1 仍会失追。 | [配对回放与量化证据](2026-12-05_nominal-memory-ceiling/data/RUN_RECORD.md) |
 
@@ -38,7 +38,17 @@ $python = 'C:\Users\vasco\miniconda3\envs\sam3-demo\python.exe'
 $video = 'inputs/Ja5-2RIOBXU_full.mp4'
 ```
 
-### 2026-12-05 · 固定底座防串占（当前基线）
+<a id="live-guard-fullmatch-windows"></a>
+
+### 2026-12-06 · 新版固定底座防串占（当前基线）
+
+本机全场可看至 **+6537 秒**，从原始登记算起。启用 Live 自动取锚门卫，近期记忆面积上限 1.40，并显式开启休眠停追。[本机验收与人工复查](2026-12-05_arm-c-guard-issue-matrix/REPORT.md#live-fullmatch-windows)
+
+```powershell
+& $python -m frontend.qt $video --offline 'experiments/2026-12-05_arm-c-guard-issue-matrix/data/live-fullmatch-windows/output'
+```
+
+### 2026-12-05 · 旧版固定底座防串占（本机对照）
 
 本机长测可看至 **+6177 秒**，按原登记后的秒数跳到 +717、+724、+734、+791、+2332、+3342 或 +4059。ICF 的两批短窗用于局部开关验证，依据在[首轮 A8.1 对照](2026-12-05_arm-c-tray-core-guard/REPORT.md)和[多场景复验](2026-12-05_arm-c-guard-issue-matrix/REPORT.md#icf-开关复验)。
 
