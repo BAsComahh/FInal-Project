@@ -339,6 +339,10 @@ class TaskWorker:
         backend = self.tracker if self.tracker is not None else self.predictor
         options = {}
         if self.tracker_name == "edgetam":
+            if request.get("frozen_masks") is not None:
+                options["frozen_masks"] = request["frozen_masks"]
+            if request.get("profile_stages"):
+                options["profile_stages"] = True
             gate_main = self.memory_gate_mode == "cond_only" or request.get("gate_live_memory")
             options["memory_gate_mode"] = self.memory_gate_mode if gate_main else "off"
             if request.get("tray_core_references") is not None:
@@ -360,7 +364,7 @@ class TaskWorker:
             if timed:
                 request["main_propagate_seconds"] = perf_counter() - started
         if timed:
-            request["active_propagated_object_ids"] = list(prediction["object_ids"])
+            request["active_propagated_object_ids"] = list(prediction.get("decoded_object_ids", prediction["object_ids"]))
         candidate = request.get("recovery_candidate")
         if candidate is not None:
             if candidate.cancelled.is_set():
@@ -435,6 +439,18 @@ class TaskWorker:
                 if scores is not None:
                     scores.insert(index, score)
                     prediction["object_score_logits"] = scores
+            decoded = prediction.get("decoded_object_ids")
+            if decoded is not None and obj not in decoded:
+                prediction["decoded_object_ids"] = [*decoded, obj]
+            if obj in prediction.get("reused_object_ids", ()):
+                reused = [other for other in prediction["reused_object_ids"] if other != obj]
+                prediction["reused_object_ids"] = reused
+                prediction["static_reuse"] = {**prediction["static_reuse"], "reused_ids": reused}
+                prediction["static_reuse_trays"] = {other: tray for other, tray in
+                                                    prediction.get("static_reuse_trays", {}).items() if other != obj}
+                tray = prediction.get("trays", {}).get(obj)
+                if tray is not None and tray.get("observation_kind") == "static_reuse":
+                    prediction["trays"] = {other: value for other, value in prediction["trays"].items() if other != obj}
             return new_mask
         except Exception:
             if self.dormant_stop_propagation and was_dormant and obj in self.tracker.object_ids:
@@ -620,6 +636,13 @@ class TaskWorker:
                                  for key, row in prediction.get("trays", {}).items()})
             if request["kind"] == "propagate" and "memory_gate" in prediction:
                 record["memory_gate"] = prediction["memory_gate"]
+                record["decoded_object_ids"] = prediction.get("decoded_object_ids", prediction["object_ids"])
+                if "static_reuse" in prediction:
+                    record["static_reuse"] = prediction["static_reuse"]
+                    record["pending_input_full_fallback"] = prediction["pending_input_full_fallback"]
+                    record["static_wake_reasons"] = request["static_wake_reasons"]
+                if "stage_timings" in prediction:
+                    record["stage_timings"] = prediction["stage_timings"]
             record["tray_attempts"] = {obj: {key: row.get(key) for key in
                 ("attempted", "seconds", "error", "reuse_check", "area_prune_reason")} | {
                     "baseline_frame_index": (row.get("fit_sample") or {}).get("frame_index"),
@@ -676,7 +699,9 @@ class TaskWorker:
                tray_context=None, raw_frame=None, calibration_token=None, recovery_candidate=None, recovery_object_id=None,
                automatic_request=None, automatic_candidates=(), previous_trays=None, tray_epoch=None,
                tray_attempts=None, tracking=None, tray_ids=None, tray_versions=None, gate_live_memory=False,
-               registration_homography=None, tray_core_references=None):
+               registration_homography=None, tray_core_references=None, frozen_masks=None, profile_stages=False,
+               static_reuse_epochs=None, static_wake_reasons=None, static_references=None, static_clipped_ids=(),
+               reused_trays=None):
         if self.busy:
             raise RuntimeError("A SAM3 request is already in flight")
         self.request = {"kind": kind, "frame": frame.copy() if frame is not None else None,
@@ -689,7 +714,10 @@ class TaskWorker:
                         "recovery_candidate": recovery_candidate, "recovery_object_id": recovery_object_id,
                         "automatic_request": automatic_request, "automatic_candidates": tuple(automatic_candidates),
                         "tray_epoch": tray_epoch, "tray_attempts": tray_attempts, "tracking": tracking,
-                        "tray_core_references": tray_core_references,
+                        "tray_core_references": tray_core_references, "frozen_masks": frozen_masks,
+                        "profile_stages": profile_stages, "static_reuse_epochs": static_reuse_epochs,
+                        "static_wake_reasons": static_wake_reasons, "static_references": static_references,
+                        "static_clipped_ids": static_clipped_ids, "reused_trays": reused_trays,
                         "tray_ids": tray_ids, "tray_versions": tray_versions, "gate_live_memory": gate_live_memory,
                         "facing_references": dict(self.facing_references), "facing_excluded": tuple(self.facing_excluded),
                         "facing_fronts": deepcopy(self.facing_fronts), "facing_states": deepcopy(self.facing_states),

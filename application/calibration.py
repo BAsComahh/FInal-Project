@@ -181,9 +181,14 @@ class Calibration:
         raw = self._session.prediction_raw_frame
         if metadata is None or raw is None or metadata["frame_index"] < context["frame_index"]:
             if self._session.source.frame_index > self._session.last_submitted_frame:
+                backend = self._session.worker.tracker if self._session.worker.tracker is not None else self._session.worker.predictor
+                ledger = self._session.static_units
+                extra = ({"static_reuse_epochs": ledger.snapshot_epochs(backend.object_ids),
+                          "static_wake_reasons": dict.fromkeys(backend.object_ids, "scope")}
+                         if ledger is not None and backend is not None else {})
                 self._session.worker.submit("propagate", frame=self._data.current.frame,
                                            metadata=self._session.frame_metadata(), generation=self._session.generation,
-                                           raw_frame=self._session.source.frame)
+                                           raw_frame=self._session.source.frame, **extra)
                 self._session.last_submitted_frame = self._session.source.frame_index
                 self._session.next_inference_time = perf_counter() + self._session.inference_interval
                 return True

@@ -200,16 +200,18 @@ class TrayCoreLedger:
                      if obj in active_ids and frame_index > ref.frame_index and source_time > ref.source_time
                      and self._live(ref, frame_index, source_time))
 
-    def accept_propagation(self, scope, frame_index, source_time, active_ids, diagnostics):
+    def accept_propagation(self, scope, frame_index, source_time, active_ids, diagnostics, *, preserved_ids=()):
         if not isfinite(source_time) or self._rewound(scope, frame_index, source_time):
             return
         if scope != self.scope:
             self.clear()
             self.scope = scope
         retired = set(diagnostics.get("retired_ids", ()))
+        preserved = set(preserved_ids)
         self.references = {obj: ref for obj, ref in self.references.items()
-                           if obj in active_ids and obj not in retired and self._live(ref, frame_index, source_time)}
-        for obj in diagnostics.get("touched_ids", ()):
+                           if obj in preserved or (obj in active_ids and obj not in retired
+                                                   and self._live(ref, frame_index, source_time))}
+        for obj in set(diagnostics.get("touched_ids", ())) - preserved:
             self.last_intervention[obj] = max(frame_index, self.last_intervention.get(obj, -1))
         self.last_observation = frame_index, source_time
 

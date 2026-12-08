@@ -83,6 +83,16 @@ def _sample(session, store, root, manifest, second, *, render_only=False):
            "inactive_ids": prediction.get("inactive_ids", ()),
            "tracking": {uid: asdict(state) for uid, state in data.tracking.items()},
            "fronts": data.rules.fronts}
+    if session.static_unit_reuse_enabled:
+        row.update(reused_object_ids=prediction.get("reused_object_ids", ()),
+                   decoded_object_ids=prediction.get("decoded_object_ids", prediction["object_ids"]),
+                   object_score_logits=[None if value is None else float(value)
+                                        for value in (prediction.get("object_score_logits") or ())])
+        for obj, tray in trays.items():
+            original = prediction["trays"][obj]
+            if original.get("observation_kind") == "static_reuse":
+                tray.update({key: original[key] for key in ("static_reuse", "observation_kind",
+                    "source_observation_frame_index", "source_observation_timestamp_seconds")})
     with (root / "samples" / f"{second:06d}.npz").open("xb") as stream:
         np.savez_compressed(stream, bits=np.packbits(masks),
                             row=np.frombuffer(_json(row).encode("utf-8"), dtype=np.uint8))
@@ -94,13 +104,20 @@ def _sample(session, store, root, manifest, second, *, render_only=False):
 def run(video, registration, output, *, seconds=300, registration_video_sha256=None, registration_frame=None,
         memory_gate_mode="nominal", auto_recovery_overlap=config.AUTO_RECOVERY_OVERLAP_REJECT_RATIO,
         auto_recovery_retry_delays=(), review_candidate_ttl=None, dormant_stop_propagation=False,
-        tracker="edgetam", profile=None, checkpoint_at=(), resume_checkpoint=None, **options):
+        tracker="edgetam", profile=None, checkpoint_at=(), resume_checkpoint=None, tray_core_guard=None,
+        static_unit_reuse=False, static_reuse_heartbeat_interval=config.STATIC_REUSE_HEARTBEAT_INTERVAL,
+        static_reuse_neighbor_mode=config.STATIC_REUSE_NEIGHBOR_MODE, profile_stages=False, **options):
     delays, ttl = validate_policy(auto_recovery_retry_delays, review_candidate_ttl,
                                   dormant_stop_propagation=dormant_stop_propagation, tracker=tracker)
     auto_recovery_overlap = validate_overlap_limit(auto_recovery_overlap)
     from .app import MatchApplication
 
+    from .static_unit_gate import validate_static_reuse_neighbor_mode
+
     validate_memory_gate_mode(memory_gate_mode)
+    validate_static_reuse_neighbor_mode(static_reuse_neighbor_mode)
+    if type(static_reuse_heartbeat_interval) is not int or static_reuse_heartbeat_interval < 0:
+        raise ValueError("Static reuse heartbeat interval must be a non-negative integer")
     if type(seconds) is not int or seconds <= 0:
         raise ValueError("Offline duration must be a positive number of whole source seconds")
     root = Path(output).resolve()
@@ -128,7 +145,7 @@ def run(video, registration, output, *, seconds=300, registration_video_sha256=N
                 raise ValueError("Keep resumed output outside the immutable checkpoint")
     if (registration_video_sha256 is None) != (registration_frame is None):
         raise ValueError("Specify both the trusted registration video SHA-256 and frame, or neither")
-    profile_dir = None if profile is None else Path(profile).resolve()
+    profile_dir = (root / "telemetry" if profile_stages else None) if profile is None else Path(profile).resolve()
     if profile_dir is not None:
         if resume is not None and profile_dir.is_relative_to(resume):
             raise ValueError("Keep resumed telemetry outside the immutable checkpoint")
@@ -161,7 +178,11 @@ def run(video, registration, output, *, seconds=300, registration_video_sha256=N
                                  offline_sampling=True, tracker=tracker, memory_gate_mode=memory_gate_mode,
                                  auto_recovery_overlap=auto_recovery_overlap, timing_dir=profile_dir,
                                  auto_recovery_retry_delays=delays, review_candidate_ttl=ttl,
-                                 dormant_stop_propagation=dormant_stop_propagation, **options)
+                                 dormant_stop_propagation=dormant_stop_propagation,
+                                 tray_core_guard_enabled=tray_core_guard, static_unit_reuse_enabled=static_unit_reuse,
+                                 static_reuse_heartbeat_interval=static_reuse_heartbeat_interval,
+                                 static_reuse_neighbor_mode=static_reuse_neighbor_mode,
+                                 profile_stages=profile_stages, **options)
     except Exception:
         if profile_reserved is not None:
             try:
@@ -189,7 +210,10 @@ def run(video, registration, output, *, seconds=300, registration_video_sha256=N
                     "requested_seconds": seconds, "history": store.path.relative_to(root).as_posix(),
                     "history_cutoff": store.saved_sequence, "samples": [], "status": "partial",
                     "board": asdict(session.data.board), "roster": session.data.units.snapshot(),
-                    "rules": session.data.rules.snapshot()}
+                    "rules": session.data.rules.snapshot(), "tray_core_guard": session._tray_core_enabled(),
+                    "static_unit_reuse": static_unit_reuse,
+                    "static_reuse_heartbeat_interval": static_reuse_heartbeat_interval,
+                    "static_reuse_neighbor_mode": static_reuse_neighbor_mode, "profile_stages": profile_stages}
         if session.experimental_recovery:
             recovery = session.automatic_recovery
             manifest.update(recovery_policy=recovery.policy, recovery_policy_events=recovery.events)
@@ -299,6 +323,16 @@ def main():
                         default=config.AUTO_RECOVERY_OVERLAP_REJECT_RATIO,
                         help="Automatic recovery overlap limit in [0, 1). Default 0.20 trims minor edge contact; 0 rejects any overlap.")
     parser.add_argument("--profile", type=Path, help="Directory for timing and tracking telemetry")
+    parser.add_argument("--tray-core-guard", action=argparse.BooleanOptionalAction, default=None,
+                        help="Enable fixed tray core protection (offline default is disabled)")
+    parser.add_argument("--static-unit-reuse", action=argparse.BooleanOptionalAction, default=False,
+                        help="Enable EdgeTAM static tray reuse and temporal memory freezing (offline default is disabled)")
+    parser.add_argument("--static-reuse-neighbor-mode", choices=config.STATIC_REUSE_NEIGHBOR_MODES,
+                        default=config.STATIC_REUSE_NEIGHBOR_MODE,
+                        help="Optional one-hop visual wake from changed or colliding trays")
+    parser.add_argument("--static-reuse-heartbeat-interval", type=int, default=config.STATIC_REUSE_HEARTBEAT_INTERVAL,
+                        help="Maximum logical updates between forwards (0 disables the heartbeat)")
+    parser.add_argument("--profile-stages", action="store_true", help="Synchronize and time EdgeTAM stages")
     parser.add_argument("--auto-recovery-retry-delays", default=(), metavar="SECONDS[,SECONDS...]",
                         help="Experiment: up to three incremental source-time delays, e.g. 10,30,60")
     parser.add_argument("--review-candidate-ttl", metavar="SECONDS",

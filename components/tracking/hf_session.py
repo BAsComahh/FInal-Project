@@ -1,5 +1,6 @@
 """Session storage used by the installed Transformers 5.18.0 video backends."""
 
+from contextlib import contextmanager
 from functools import partial
 from weakref import proxy
 
@@ -58,6 +59,32 @@ def configure_video_session(session, device):
         session.cache.cache_vision_features = partial(_cache_vision_features_pageable, proxy(session.cache))
     session.store_output = partial(_store_output_pageable, proxy(session))
     return session
+
+
+@contextmanager
+def profile_vision_stages(model, session, index, stamp, timings):
+    """Time HF 5.18's first and cached feature preparation within its official forward."""
+    prepare = model._prepare_vision_features
+    overrides = vars(model)
+    had_override = "_prepare_vision_features" in overrides
+    previous = overrides.get("_prepare_vision_features")
+
+    def timed_prepare(*args, **kwargs):
+        cached = index in session.cache._vision_features
+        key = "vision_cached" if cached else "vision_first"
+        started = stamp()
+        result = prepare(*args, **kwargs)
+        timings[key] += stamp() - started
+        return result
+
+    model._prepare_vision_features = timed_prepare
+    try:
+        yield
+    finally:
+        if had_override:
+            model._prepare_vision_features = previous
+        else:
+            del model._prepare_vision_features
 
 
 def prune_video_session(session, model, current_idx):

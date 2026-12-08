@@ -125,7 +125,7 @@ class GameData:
                 continue
             trays[obj] = tray
             state = self.tracking.get(self.units.bindings.get(obj))
-            if state is not None:
+            if state is not None and tray.get("observation_kind") != "static_reuse":
                 state.last_accepted_position = dict(corners_mm=deepcopy(tray["corners_plane"]),
                     corners_source=tray.get("corners_source"), center_source=tray.get("center_source"),
                     frame_index=metadata["frame_index"], timestamp_seconds=metadata["timestamp_seconds"],
@@ -284,6 +284,10 @@ class GameData:
                           "wavering": deepcopy(profile.get("wavering")),
                           "facing": deepcopy(self.rules.fronts.get(object_id))},
             }
+            if tray is not None and tray.get("observation_kind") == "static_reuse":
+                units[unit_id].update({key: tray[key] for key in (
+                    "static_reuse", "observation_kind", "source_observation_frame_index",
+                    "source_observation_timestamp_seconds")})
         source = metadata if source is None else source
         entry = {"calibration_version": self.board.calibration_version, "kind": kind,
                  "source": _history_source(source), "observation_source": _history_source(metadata),
@@ -319,7 +323,8 @@ class GameData:
             def frame_score(unit_id):
                 obj = objects[unit_id]
                 tray = prediction.get("trays", {}).get(obj)
-                if (obj in masks and tray is not None and tray.get("observation_frame_index") == metadata["frame_index"]
+                if (obj in masks and tray is not None and tray.get("observation_kind") != "static_reuse"
+                        and tray.get("observation_frame_index") == metadata["frame_index"]
                         and tray.get("corners_image") is not None):
                     return replay_frame_score(masks[obj], tray["corners_image"], frame.shape[:2])
                 return None

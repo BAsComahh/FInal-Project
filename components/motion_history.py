@@ -133,6 +133,71 @@ class MotionRecorder(_PoseRecorder):
     def has_active(self):
         return any(state["departed"] for state in self._units.values())
 
+    def is_settled_at_anchor(self, unit_id):
+        state = self._units.get(unit_id)
+        return bool(state and state["anchor"] is not None and not state["departed"]
+                    and not state["gap_reasons"] and not state.get("post_recovery_resettling", False)
+                    and not state.get("settling_candidate", False)
+                    and state["last_at_anchor"] is state["previous"])
+
+    def settled_anchor_key(self, unit_id):
+        if not self.is_settled_at_anchor(unit_id):
+            return None
+        return self._anchor_key(self._units[unit_id]["anchor"])
+
+    @staticmethod
+    def _anchor_key(anchor):
+        return (anchor.get("sequence"), anchor["calibration_version"], anchor["frame_index"],
+                anchor["timestamp_seconds"], tuple(round(float(v), 4) for v in anchor["center_mm"]),
+                round(float(anchor["axis_deg"]), 4))
+
+    def _within_event_threshold(self, state, pose):
+        displacement, rotation = self._measure(state, pose)
+        return (displacement <= self.position_tolerance_mm + _EPSILON
+                and abs(rotation) <= self.rotation_tolerance_deg + _EPSILON)
+
+    def static_arm_state(self, unit_id, *, expected_sequence=None):
+        state = self._units.get(unit_id)
+        if (state is None or state["anchor"] is None or state.get("post_recovery_resettling", False)
+                or state.get("settling_candidate", False)):
+            return None
+        previous = state["previous"]
+        if expected_sequence is not None and previous.get("sequence") != expected_sequence:
+            return None
+        if self.is_settled_at_anchor(unit_id):
+            mode = "anchor"
+        else:
+            window = state["window"]
+            if (len(window) < self.min_settle_samples or window[-1][0] is not previous
+                    or previous["timestamp_seconds"] - window[0][0]["timestamp_seconds"] + _EPSILON < self.settle_seconds
+                    or not self._within_event_threshold(state, previous)):
+                return None
+            mode = "off_anchor"
+        return dict(mode=mode, anchor_key=self._anchor_key(state["anchor"]),
+                    gap_counter=state.get("non_silent_gap_count", 0),
+                    saved_pose=deepcopy({key: value for key, value in previous.items() if key != "_rotation"}))
+
+    def can_retain_static_ref(self, unit_id, *, mode, anchor_key, gap_counter, saved_pose,
+                              expected_sequence=None, expected_frame=None, expected_timestamp=None,
+                              expected_calibration_version=None):
+        state = self._units.get(unit_id)
+        if (state is None or state["anchor"] is None or self._anchor_key(state["anchor"]) != anchor_key
+                or state.get("post_recovery_resettling", False)
+                or state.get("non_silent_gap_count", 0) != gap_counter):
+            return False
+        previous = state["previous"]
+        if expected_sequence is not None and previous.get("sequence") != expected_sequence:
+            return False
+        if expected_frame is not None and (previous["frame_index"], previous["timestamp_seconds"],
+                                           previous["calibration_version"]) != (
+                                               expected_frame, expected_timestamp, expected_calibration_version):
+            return False
+        if saved_pose is None or not self._close_enough(saved_pose, previous, previous):
+            return False
+        if mode == "anchor":
+            return self.is_settled_at_anchor(unit_id)
+        return mode == "off_anchor" and self._within_event_threshold(state, previous)
+
     def active_frame_keys(self):
         keys = set()
         for state in self._units.values():
@@ -154,6 +219,8 @@ class MotionRecorder(_PoseRecorder):
         if state is not None:
             state["window"].clear()
             state["gap_reasons"][reason] = None
+            if reason != "silent_gap":
+                state["non_silent_gap_count"] = state.get("non_silent_gap_count", 0) + 1
 
     def note_gap_all(self, reason):
         for unit_id in self._units:
@@ -383,11 +450,14 @@ class MotionRecorder(_PoseRecorder):
                 self._at_anchor(state, pose)
             else:
                 state["departed"] = True
+                state["settling_candidate"] = True
 
         stamp = pose["timestamp_seconds"]
         if len(window) < self.min_settle_samples or stamp - window[0][0]["timestamp_seconds"] + _EPSILON < self.settle_seconds:
             return None
         end = self._representative(window)
+        state["post_recovery_resettling"] = False
+        state["settling_candidate"] = False
         if anchor is None:
             state["anchor"] = end
             self._at_anchor(state, pose)
@@ -410,17 +480,22 @@ class MotionRecorder(_PoseRecorder):
         kind = entry["kind"]
         if kind == "interruption":
             return self.interrupt_all(entry, entry.get("interruption_reason", "recording_interrupted"))
+        reused = ({uid for uid, unit in entry["units"].items() if unit.get("observation_kind") == "static_reuse"}
+                  if kind in _POSE_KINDS and not entry.get("geometry_gap") else set())
         for unit_id in entry.get("tracking_interruptions", ()):
-            self.note_gap(unit_id, "mask_missing")
+            if unit_id not in reused:
+                self.note_gap(unit_id, "mask_missing")
         if entry.get("geometry_gap"):
             self.note_gap_all("geometry_unavailable")
         recovery = entry.get("recovery")
         recovered = recovery["unit_id"] if recovery is not None and kind in _RECOVERIES else None
-        if recovery is not None:
+        if recovery is not None and recovery["unit_id"] not in reused:
             self.note_gap(recovery["unit_id"], kind if recovered is not None else "tracking_failure")
+            if recovered in self._units:
+                self._units[recovered]["post_recovery_resettling"] = True
         updates = []
         for unit_id, unit in entry["units"].items():
-            if not unit.get("active", True):
+            if unit_id not in reused and not unit.get("active", True):
                 updates.extend(self._interrupt(unit_id, entry, "removed"))
         if kind not in _POSE_KINDS:
             return updates
@@ -435,7 +510,7 @@ class MotionRecorder(_PoseRecorder):
                 raise ValueError("Motion source mapping must be a finite 3x3 matrix")
             inverse = np.linalg.inv(matrix)
         for unit_id, unit in entry["units"].items():
-            if not unit.get("active", True) or (recovered is not None and unit_id != recovered):
+            if unit_id in reused or not unit.get("active", True) or (recovered is not None and unit_id != recovered):
                 continue
             seen = self._seen.get(unit_id)
             if seen is not None and (version < seen[0] or frame < seen[1] or stamp < seen[2]
@@ -483,7 +558,8 @@ class MotionRecorder(_PoseRecorder):
                 anchor = pose if kind == "registration" else None
                 state = dict(previous=pose, anchor=anchor, last_at_anchor=anchor, window=[],
                              rotation_reference=pose,
-                             gap_reasons={}, departed=False, axis_swapped=False)
+                             gap_reasons={}, non_silent_gap_count=0, departed=False, axis_swapped=False,
+                             post_recovery_resettling=unit_id == recovered, settling_candidate=anchor is None)
                 self._units[unit_id] = state
             elif stamp - state["previous"]["timestamp_seconds"] > self.max_settle_gap_seconds + _EPSILON:
                 self.note_gap(unit_id, "silent_gap")

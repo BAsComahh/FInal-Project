@@ -155,6 +155,10 @@ class Recovery:
             raise ValueError("Wait for automatic recovery to finish applying this unit's mask.")
 
     def _report_manual_target(self, unit_id):
+        if self._session.static_units is not None:
+            object_id = self._session.data.units.object_for(unit_id)
+            if object_id is not None:
+                self._session.invalidate_static_units((object_id,))
         self.manual_target = unit_id
         self.note = f"Draft correction for {unit_id}. Original tracking continues until confirmation."
         self._session.mark_changed()

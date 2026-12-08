@@ -25,6 +25,7 @@
 | 2026-12-05～06 | [固定底座防串占](2026-12-05_arm-c-guard-issue-matrix/REPORT.md) | 默认 Live 门卫的本机整场验收、[同检查点配对](#live-vs-fixed-windows)和[历史 ICF 对照](2026-12-05_arm-c-tray-core-guard/REPORT.md) | 用户目视确认本场蚕食基本消失，选用 `7ec12e8` 本机全场为后续基线。Mage 反复失追和 B5 掩膜扩散待查。 | [全场回放 +0～6537](#live-guard-fullmatch-windows) · [本机逐秒配对](2026-12-05_arm-c-guard-issue-matrix/data/live-vs-fixed-windows/published-seed-core.csv) |
 | 2026-12-05 | [恢复掩膜写入裁剪](2026-12-05_a5-recovery-anchor/REPORT.md) | A5.1 → B3.1，本机只裁剪一次恢复掩膜的短样本 | 侵入观测 86 → 2，B3.1 位置校验通过的托盘 0 → 49。[A5.1 首次失追取证](2026-12-05_a5-recovery-anchor/REPORT.md#loss-onset) | `data/` 含开关回放、恢复写入与失追证据 |
 | 2026-12-05 | [近期记忆面积上限对照](2026-12-05_nominal-memory-ceiling/REPORT.md) | 固定底座防串占基线下 1.35 与 1.40 | 1.40 已采用为名义门控默认上限。本机 +724 A5.1 主传播 0 → 3,587 像素，+791 侵入 B3.1 底座 430 → 0。贴邻和真实让位通过，B3.1 仍会失追。 | [配对回放与量化证据](2026-12-05_nominal-memory-ceiling/data/RUN_RECORD.md) |
+| 2026-12-08 | [静态单位原位门控、按需传播与时序记忆冻结（T16）](2026-12-08_t16-static-unit-gating/REPORT.md) | Round 1–3 本机 RX 7900 XT 6,537 s 全场对照与硬件拆解 | 已设为 Live EdgeTAM 默认（`H=0`, `neighbor=off`＋时序记忆冻结）｜论文可采纳点。全场跳过率 81.9%（接战窗 81.1%，整帧跳过 990 帧），主传播 2.76×（中位 290.9→103.0 ms）、总耗时 70.7→46.4 min（1.52×），全 28 单位不可用秒数净减 6,043 s、休眠 18→17，Mage 假跳清零，A8.1／B5.2／A3.1 全面优于基线，0 px 重叠。 | [全场回放 +0～6537](#t16-r3-fullmatch-windows) · `data/` 含三轮汇总 JSON/MD |
 
 <a id="offline-replay"></a>
 
@@ -36,6 +37,17 @@
 Set-Location -LiteralPath 'C:\Users\vasco\Desktop\FInal Project'
 $python = 'C:\Users\vasco\miniconda3\envs\sam3-demo\python.exe'
 $video = 'inputs/Ja5-2RIOBXU_full.mp4'
+```
+
+<a id="t16-r3-fullmatch-windows"></a>
+
+### 2026-12-08 · T16 Round 3 静态原位门控＋时序记忆冻结（新默认配置）
+
+本机 RX 7900 XT 完整全场 **+6537 秒**。第一行为 Round 3 默认配置（`H=0`, `neighbor=off`＋时序记忆冻结，46.4 min，81.9% 跳过），第二行为同代码关闭组对照（70.7 min）。[完整三轮实验报告](2026-12-08_t16-static-unit-gating/REPORT.md)
+
+```powershell
+& $python -m frontend.qt $video --offline 'outputs/t16_fullmatch_r3/r3-h0-noff/output/offline.json'
+& $python -m frontend.qt $video --offline 'outputs/t16_fullmatch_overnight/off/output/offline.json'
 ```
 
 <a id="live-guard-fullmatch-windows"></a>

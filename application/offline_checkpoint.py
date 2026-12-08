@@ -16,6 +16,7 @@ from tempfile import TemporaryDirectory
 import cv2
 import numpy as np
 
+from application import config
 from components.history import HistoryStore
 from components.torch_runtime import bind_cuda_device, resolve_device
 from components.tracking.edgetam import _MODEL_ID, _REVISION
@@ -39,6 +40,7 @@ _CANDIDATE = ("prediction", "seed_frame", "seed_point", "seed_prompt_added",
               "requires_continuity", "owner_releases")
 _HISTORY_STATE = ("metadata", "saved_sequence", "_frames", "_active_frames", "_calibrations")
 _REGISTRATION = ("clicks", "next_click_id", "unconfirmed", "_sam_masks", "_manual_masks", "_manual_edits")
+_TRAY_CORE = ("scope", "references", "last_intervention", "last_observation")
 
 
 def _select(owner, keys):
@@ -141,7 +143,7 @@ def runtime_guard(session):
     facing = worker.facing
     engine = worker.automatic
     local = {}
-    return {
+    guard = {
         "python": sys.version, "libraries": libraries, "opencv": sha256(cv2.getBuildInformation().encode()).hexdigest(),
         "accelerator": torch.cuda.get_device_name(target) if target.type == "cuda" else target.type,
         "cuda": torch.version.cuda, "hip": torch.version.hip,
@@ -161,6 +163,15 @@ def runtime_guard(session):
         "disappearance_seconds": session.disappearance_seconds, "inference_fps": session.inference_fps,
         "motion": session.data.motion_recorder.parameters,
     }
+    if session._tray_core_enabled():
+        guard["tray_core_guard"] = True
+    if session.static_units is not None:
+        guard.update(static_unit_reuse=True, static_reuse_predicate=session.static_units.predicate,
+                     static_reuse_heartbeat_interval=session.static_units.heartbeat_interval,
+                     static_reuse_neighbor_margin_px=config.STATIC_REUSE_NEIGHBOR_MARGIN_PX,
+                     static_reuse_neighbor_mode=session.static_units.neighbor_mode,
+                     static_reuse_policy_version=3)
+    return guard
 
 
 class _StateWriter(pickle.Pickler):
@@ -323,6 +334,10 @@ def save(session, root, second, guards):
              "worker": _select(worker, _WORKER), "registration": _select(registration, _REGISTRATION),
              "trays": _select(trays, ("epoch", "attempts")), "history": _select(store, _HISTORY_STATE),
              "policy": _select(recovery, _POLICY) if session.experimental_recovery else None, "models": models}
+    if session.static_units is not None:
+        state["static_units"] = session.static_units.export_state()
+    if session._tray_core_enabled():
+        state["tray_core_guard"] = _select(session.tray_core_guard, _TRAY_CORE)
     destination = root / f"checkpoint-{second:06d}"
     if destination.exists():
         raise FileExistsError(f"Checkpoint already exists: {destination}")
@@ -409,6 +424,13 @@ def restore(session, root, meta, guard):
     _assign(session, state["session"], _SESSION)
     _assign(worker, state["worker"], _WORKER)
     _assign(session.trays, state["trays"], ("epoch", "attempts"))
+    if session.static_units is not None:
+        session.static_units.import_state(state["static_units"])
+    if session._tray_core_enabled():
+        _assign(session.tray_core_guard, state["tray_core_guard"], _TRAY_CORE)
+        for ref in session.tray_core_guard.references.values():
+            ref.core.setflags(write=False)
+            ref.template.setflags(write=False)
     _assign(session.registration, state["registration"], _REGISTRATION)
     if state["policy"] is not None:
         _assign(recovery, state["policy"], _POLICY)

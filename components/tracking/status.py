@@ -82,6 +82,7 @@ def update_tracking(records, roster, prediction, metadata, disappearance_seconds
     frame_index = metadata["frame_index"]
     version = metadata.get("calibration_version", 0)
     visible = {obj for obj, mask in zip(prediction["object_ids"], prediction["masks"], strict=True) if mask.any()}
+    reused = set(prediction.get("reused_object_ids", ()))
     unavailable, inactive = [], []
     for object_id, unit_id in roster.bindings.items():
         unit = roster.units[unit_id]
@@ -108,7 +109,8 @@ def update_tracking(records, roster, prediction, metadata, disappearance_seconds
             record.calibration_version = version
             if not usable or unit_id in dormant_ids:
                 record.usable_streak = 0
-            elif record.status == "failed" and resume_visible_masks and fresh and record.recovery_update_error is None:
+            elif (object_id not in reused and record.status == "failed" and resume_visible_masks
+                  and fresh and record.recovery_update_error is None):
                 record.usable_streak += 1
             if usable and (record.status != "failed" or record.usable_streak >= config.D05_RECOVERY_CONSECUTIVE_OBSERVATIONS):
                 record.status, record.disappeared_time = "tracking", None
@@ -120,7 +122,8 @@ def update_tracking(records, roster, prediction, metadata, disappearance_seconds
                 record.status = "failed" if stamp - record.disappeared_time >= timeout else "pending"
             record.visibility = usable and record.status == "tracking"
             tray = prediction.get("trays", {}).get(object_id)
-            if record.status == "tracking" and record.visibility and tray is not None:
+            if (object_id not in reused and record.status == "tracking" and record.visibility and tray is not None
+                    and tray.get("observation_kind") != "static_reuse"):
                 record.last_accepted_position = {
                     "corners_mm": deepcopy(tray["corners_plane"]), "frame_index": frame_index,
                     "corners_source": deepcopy(tray.get("corners_source")),
