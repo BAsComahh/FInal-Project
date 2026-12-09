@@ -5,10 +5,11 @@ from io import BytesIO
 import hashlib
 import json
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 import numpy as np
 from PIL import Image
+
+from components.file_io import atomic_write_file
 
 from .extractor import DinoV2Extractor, normalize_rows
 
@@ -115,19 +116,15 @@ def update_type_features(reference_dir, output=None, *, extractor=None, batch_si
                 "types": [{"type_id": key, "row": index, "sample_rows": rows, "sample_count": len(rows)}
                           for index, (key, rows) in enumerate(zip(type_ids, groups))],
                 "type_aggregation": "l2_normalized_mean_of_normalized_sample_cls"}
-    output.parent.mkdir(parents=True, exist_ok=True)
-    temporary = None
-    try:
-        with NamedTemporaryFile(dir=output.parent, prefix=".features_", suffix=".npz", delete=False) as stream:
-            temporary = Path(stream.name)
-            np.savez_compressed(stream, sample_features=sample_features, type_features=type_features,
-                                sample_unit_ids=np.asarray([s["unit_id"] for s in samples]),
-                                sample_type_ids=np.asarray([s["type_id"] for s in samples]),
-                                type_ids=np.asarray(type_ids), metadata=np.asarray(json.dumps(metadata, ensure_ascii=False)))
-        temporary.replace(output)
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+    atomic_write_file(
+        output,
+        lambda stream: np.savez_compressed(
+            stream, sample_features=sample_features, type_features=type_features,
+            sample_unit_ids=np.asarray([s["unit_id"] for s in samples]),
+            sample_type_ids=np.asarray([s["type_id"] for s in samples]), type_ids=np.asarray(type_ids),
+            metadata=np.asarray(json.dumps(metadata, ensure_ascii=False))),
+        mode="wb", prefix=".features_", suffix=".npz", posix_private=True,
+    )
     return output
 
 

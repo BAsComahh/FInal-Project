@@ -1,10 +1,11 @@
 """Unicode-safe uint8 image I/O in OpenCV channel order."""
 
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 import cv2
 import numpy as np
+
+from components.file_io import atomic_write_file
 
 
 def load_image(image, *, mode="color"):
@@ -47,14 +48,6 @@ def save_image(path, image):
         raise ValueError(f"Cannot encode output image: {path}") from error
     if not success:
         raise ValueError(f"Cannot encode output image: {path}")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = None
-    try:
-        with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
-            temporary = Path(stream.name)
-            stream.write(encoded)
-        temporary.replace(path)
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+    atomic_write_file(path, lambda stream: stream.write(encoded), mode="wb",
+                      prefix=".image_", suffix=".tmp", posix_private=True)
     return path

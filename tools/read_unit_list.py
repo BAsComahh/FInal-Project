@@ -4,11 +4,11 @@ import argparse
 import json
 from pathlib import Path
 import sys
-from tempfile import TemporaryDirectory
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from components.file_io import atomic_write_file
 from components.registration import read_unit_list_pdfs
 
 
@@ -28,11 +28,11 @@ def main(argv=None):
         if args.output.suffix.lower() != ".json":
             raise ValueError("The output must be a .json file.")
         catalog = read_unit_list_pdfs(args.pdfs, sides=args.sides)
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        with TemporaryDirectory(prefix=".pending_unit_list_", dir=args.output.parent) as temporary:
-            pending = Path(temporary) / "units.json"
-            pending.write_text(json.dumps(catalog, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-            pending.replace(args.output)
+        atomic_write_file(
+            args.output,
+            lambda stream: stream.write(json.dumps(catalog, ensure_ascii=False, indent=2, allow_nan=False) + "\n"),
+            mode="w", encoding="utf-8", prefix=".unit_list_", suffix=".tmp",
+        )
         for source in catalog["sources"]:
             totals = source["totals"]
             print(f"{Path(source['pdf']).name}: {totals['units']} units / {totals['points']} points / US {totals['unit_strength']} (verified)")

@@ -144,7 +144,7 @@ class HistoryStore:
 
     def _open_writer(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        connection = sqlite3.connect(self.path, timeout=0.2)
+        connection = sqlite3.connect(self.path, timeout=2.0)
         try:
             version = connection.execute("PRAGMA user_version").fetchone()[0]
             if version not in (0, 1, SCHEMA_VERSION):

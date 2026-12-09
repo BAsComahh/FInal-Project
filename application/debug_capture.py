@@ -5,11 +5,11 @@ from dataclasses import fields, is_dataclass
 import json
 from math import isfinite
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 import numpy as np
 
+from components.file_io import publish_directory
 from components.image_io import save_image
 
 
@@ -38,9 +38,7 @@ def save_debug_capture(state, source, output):
             current.prediction_frame is None or mask.shape != current.prediction_frame.shape[:2] for mask in masks):
         raise ValueError("Debug mask dimensions do not match the observation frame.")
 
-    output.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(prefix=".pending_", dir=output) as temporary:
-        draft = Path(temporary)
+    def populate(draft):
         images = {}
         for name, frame in (("frame", current.frame), ("source", state.source_image),
                             ("mask_frame", current.prediction_frame), ("geometry_frame", current.geometry_frame)):
@@ -74,6 +72,5 @@ def save_debug_capture(state, source, output):
         }
         (draft / "snapshot.json").write_text(json.dumps(_json_value(metadata), ensure_ascii=False, indent=2, allow_nan=False),
                                             encoding="utf-8")
-        target = output / f"frame_{state.source_ref.frame_index}_{uuid4().hex[:8]}"
-        draft.rename(target)
-    return target
+
+    return publish_directory(output, lambda _: output / f"frame_{state.source_ref.frame_index}_{uuid4().hex[:8]}", populate)

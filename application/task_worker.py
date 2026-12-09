@@ -17,6 +17,7 @@ from .config import DEFAULT_TRACKER, PROJECT_ROOT, AUTO_RECOVERY_ENABLED
 from . import config
 from .automatic_recovery import AREA_DIAGNOSTICS
 from .diagnostics import gpu_memory_diagnostics, process_memory_mib
+from components.file_io import atomic_write_file
 from components.sam3.video import VideoPredictor
 from components.tracking import create_tracker
 from components.tracking.edgetam import validate_memory_gate_mode
@@ -144,9 +145,8 @@ class TaskWorker:
 
     def _publish_run(self):
         path = self.timing_dir / "run.json"
-        pending = path.with_suffix(".json.tmp")
-        pending.write_text(json.dumps(self.run_manifest, indent=2), encoding="utf-8")
-        pending.replace(path)
+        atomic_write_file(path, lambda stream: stream.write(json.dumps(self.run_manifest, indent=2)),
+                          mode="w", encoding="utf-8", prefix=".run.", suffix=".json.tmp")
 
     def publish_policy(self, policy, events):
         if self.timing_dir is not None:

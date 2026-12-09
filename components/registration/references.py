@@ -3,13 +3,14 @@
 from copy import deepcopy
 import json
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 import cv2
 import numpy as np
 
+from components.file_io import publish_directory
 from components.image_io import save_image as _save_png
+
 
 def extract_references(frame, prediction, *, source=None, roster=None):
     """Return independent full-size masks, BGR crops and BGRA cutouts in memory.
@@ -87,9 +88,8 @@ def save_registration(frame, overlay, references, metadata, output_dir, *, roste
     if overlay is None or overlay.shape != frame.shape:
         raise ValueError("Registration overlay must match its prediction frame")
     output = Path(output_dir)
-    output.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(prefix=".pending_", dir=output) as temporary:
-        draft = Path(temporary)
+
+    def populate(draft):
         _save_png(draft / "frame.png", frame)
         _save_png(draft / "overlay.png", overlay)
         save_references(references, draft)
@@ -101,6 +101,5 @@ def save_registration(frame, overlay, references, metadata, output_dir, *, roste
         if metadata.get("rule_scene") is not None:
             (draft / "scene.json").write_text(
                 json.dumps(metadata["rule_scene"], ensure_ascii=False, indent=2), encoding="utf-8")
-        folder = output / f"frame_{uuid4().hex[:12]}"
-        draft.rename(folder)
-    return folder
+
+    return publish_directory(output, lambda _: output / f"frame_{uuid4().hex[:12]}", populate)

@@ -10,6 +10,7 @@ from time import sleep
 
 import numpy as np
 
+from components.file_io import atomic_write_file
 from components.tracking.edgetam import MEMORY_GATE_MODES, validate_memory_gate_mode
 from components.tracking.recovery import validate_overlap_limit
 
@@ -37,9 +38,8 @@ def _json(value):
 
 def _publish(root, manifest):
     path = root / MANIFEST
-    pending = root / (MANIFEST + ".tmp")
-    pending.write_text(_json(manifest), encoding="utf-8")
-    pending.replace(path)
+    atomic_write_file(path, lambda stream: stream.write(_json(manifest)), mode="w", encoding="utf-8",
+                      prefix=f".{MANIFEST}.", suffix=".tmp")
 
 
 def _drain(match, done):

@@ -6,6 +6,7 @@ from hashlib import file_digest, sha256
 from importlib.metadata import PackageNotFoundError, version
 import json
 from math import floor, isfinite
+import os
 from pathlib import Path
 import pickle
 import shutil
@@ -17,6 +18,7 @@ import cv2
 import numpy as np
 
 from application import config
+from components.file_io import rename_path
 from components.history import HistoryStore
 from components.torch_runtime import bind_cuda_device, resolve_device
 from components.tracking.edgetam import _MODEL_ID, _REVISION
@@ -298,6 +300,14 @@ def _frame_digest(frame):
     return sha256(np.ascontiguousarray(frame)).hexdigest()
 
 
+def _write_capsule_payload(folder, source_references, store, state, manifest):
+    references = folder / _REFERENCES
+    _copy_references(source_references, references)
+    _backup(store, references / _HISTORY)
+    _write_state(folder, state)
+    manifest["files"] = _inventory(folder, _tree(folder))
+
+
 def save(session, root, second, guards):
     """Capture at a completed sample boundary, then publish the new capsule once."""
     data, worker, trays = session.data, session.worker, session.trays
@@ -342,19 +352,27 @@ def save(session, root, second, guards):
     if destination.exists():
         raise FileExistsError(f"Checkpoint already exists: {destination}")
     root.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(prefix=".pending-", dir=root) as workspace:
-        draft = Path(workspace) / "capsule"
-        draft.mkdir()
-        refs = draft / _REFERENCES
-        _copy_references(data.reference_folder, refs)
-        _backup(store, refs / _HISTORY)
-        _write_state(draft, state)
-        manifest = {"version": FORMAT, "frame": frame, "second": second, "fps": session.source.fps,
-                    "start_frame": session.registration_start_frame, "raw_frame": _frame_digest(session.source.frame),
-                    "history_cutoff": store.saved_sequence, "policy_cutoff": getattr(recovery, "_seq", 0),
-                    "guards": guards, "files": _inventory(draft, _tree(draft))}
-        (draft / _INDEX).write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-        draft.rename(destination)
+    manifest = {"version": FORMAT, "frame": frame, "second": second, "fps": session.source.fps,
+                "start_frame": session.registration_start_frame, "raw_frame": _frame_digest(session.source.frame),
+                "history_cutoff": store.saved_sequence, "policy_cutoff": getattr(recovery, "_seq", 0),
+                "guards": guards}
+    if os.name == "nt":
+        # Windows can deny a directory rename while a descendant file is open.
+        destination.mkdir(exist_ok=False)
+        _write_capsule_payload(destination, data.reference_folder, store, state, manifest)
+        pending = destination / ".checkpoint.json.pending"
+        with pending.open("x", encoding="utf-8") as stream:
+            json.dump(manifest, stream, indent=2)
+            stream.flush()
+            os.fsync(stream.fileno())
+        rename_path(pending, destination / _INDEX)
+    else:
+        with TemporaryDirectory(prefix=".pending-", dir=root) as workspace:
+            draft = Path(workspace) / "capsule"
+            draft.mkdir()
+            _write_capsule_payload(draft, data.reference_folder, store, state, manifest)
+            (draft / _INDEX).write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+            draft.rename(destination)
     return destination, manifest
 
 

@@ -1,6 +1,5 @@
 """Rectified source-frame files shared by history recording and replay."""
 from pathlib import Path
-from uuid import uuid4
 
 import cv2
 import numpy as np
@@ -14,13 +13,7 @@ def replay_frame_path(history_path, key):
 
 
 def save_replay_frame(history_path, key, frame):
-    path = replay_frame_path(history_path, key)
-    temporary = path.with_name(f".{path.stem}_{uuid4().hex}.jpg")
-    try:
-        save_image(temporary, frame)
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
+    save_image(replay_frame_path(history_path, key), frame)
 
 
 def replay_frame_score(mask, corners, image_shape):

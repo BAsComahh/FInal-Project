@@ -12,6 +12,7 @@ from uuid import uuid4
 import cv2
 import numpy as np
 
+from components.file_io import rename_path
 from components.history import SCHEMA_VERSION
 from components.homography import transform_points
 from components.motion_history import MotionRecorder
@@ -230,7 +231,7 @@ def rebuild_offline_history(source_archive, video, output_dir, *, min_mask_iou=0
         _publish(stage, manifest)
         if output.exists():
             raise FileExistsError(output)
-        stage.rename(output)
+        rename_path(stage, output)
     except BaseException:
         shutil.rmtree(stage, ignore_errors=True)
         raise
