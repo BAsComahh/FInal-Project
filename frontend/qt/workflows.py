@@ -5,10 +5,11 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw
 from PySide6.QtCore import QObject, Property, Signal, Slot
+from frontend.presentation import can_recover_unit
 
 from components.homography import transform_points
 from components.homography.geometry import order_corners
-from .board import ui_font, unit_list_side
+from .board import draw_terrain_prompt, ui_font, unit_list_side
 from .profile_form import catalog_rows
 from .replay_view import ReplayView, step_summary_text
 from .terrain_view import terrain_row
@@ -28,6 +29,8 @@ class Workflows(QObject):
         self.bridge, self.match = bridge, bridge.match
         self.mode = "live"
         self.points = []
+        self.terrain_tool = "Polygon"
+        self._terrain_form = None
         self.recovery_tool = "Points"
         self.recovery_vertices = []
         self._recovery_target = ""
@@ -50,6 +53,8 @@ class Workflows(QObject):
             reviewUnitId="", targetUnitId="", hasCandidate=False, canConfirmTarget=False,
             tool="Points", quadVertices=[],
             candidateGeneration=0, candidateTime="—", pointCount=0,
+            terrainTool="Polygon", canUseTerrainSam=False, canFinishTerrain=False,
+            terrainPromptCount=0, terrainSamHint="", terrainNote="",
             step=0, steps=0, calibrationPending=False,
             profileOpen=False, profileUnitId="",
             selectedTerrainId="", terrainInfoOpen=False, selectedTerrain={},
@@ -161,9 +166,10 @@ class Workflows(QObject):
         recovery, replay = state.recovery, self.match.replay
         if self.mode == "recalibrate" and calibration is None:
             self.mode, self.points = "live", []
-        if state.stage != "register" or state.registration_locked:
+        if not state.registration_editable:
             if self.mode == "terrain":
                 self.mode, self.points, self._form_error = "live", [], ""
+                self._terrain_form = None
             self._selected_terrain_id = ""
             self._terrain_info_open = False
         kind = self.kind(state)
@@ -306,6 +312,16 @@ class Workflows(QObject):
         has_candidate = bool(candidate is not None and candidate["prediction"]["masks"][0].any())
         busy = recovery["busy"] or recovery["committing"]
         review = recovery["review_unit_id"] is not None
+        draft = state.terrain_prompt
+        sam_hint = ("Click prompt is unavailable after a model error." if state.model_failed
+                    else "Waiting for SAM3 to prepare the first frame." if not state.startup_ready
+                    else "Click to include or exclude terrain with SAM3.")
+        terrain_note = "Left click adds vertices. Right click undoes the last vertex."
+        if self.terrain_tool == "Click prompt":
+            terrain_note = draft.error or ("Segmenting terrain…" if draft.busy else
+                "Left click adds a positive point. Right click adds a negative point.")
+            if not draft.can_use_sam:
+                terrain_note = sam_hint
         view = dict(
             kind=kind,
             rows=rows,
@@ -321,6 +337,12 @@ class Workflows(QObject):
             candidateGeneration=recovery["candidate_generation"],
             candidateTime=(f"{candidate['metadata']['timestamp_seconds']:.2f}s" if candidate else "—"),
             pointCount=len(self.points),
+            terrainTool=self.terrain_tool,
+            canUseTerrainSam=draft.can_use_sam,
+            canFinishTerrain=self._terrain_can_finish(state),
+            terrainPromptCount=len(draft.points),
+            terrainSamHint=sam_hint,
+            terrainNote=terrain_note,
             step=replay.selected,
             steps=len(replay.steps),
             calibrationPending=bool(calibration and (calibration["pending"] or calibration["draft"])),
@@ -343,7 +365,8 @@ class Workflows(QObject):
         return self.bridge.refresh_view(receipt, feedback=feedback)
 
     @Slot(str)
-    def open(self, tool):
+    @Slot(str, str)
+    def open(self, tool, unit_id=""):
         if self.bridge.closed:
             return
         if self.bridge.offline:
@@ -355,14 +378,21 @@ class Workflows(QObject):
             return
         state = self.match.snapshot()
         if tool == "terrain":
-            if state.stage != "register" or state.registration_locked or state.board.homography is None:
+            if not state.registration_editable or state.board.homography is None:
                 return
             self.bridge.clear_registration_vertices()
+            self.match.scene.terrain_clear_prompt()
             self.mode, self.points, self._reference = "terrain", [], state.source_ref
+            self.terrain_tool, self._terrain_form = "Polygon", None
             self._form_error = ""
             self.refresh()
             return
         if state.stage != "playback" or state.recovery["committing"]:
+            return
+        if tool in ("recover", "correct") and (state.tracker_name != "edgetam" or not state.tracker_initialized
+                                                or state.model_failed):
+            return
+        if unit_id and (tool != "recover" or self.kind(state) != "live" or not can_recover_unit(state, unit_id)):
             return
         if self.mode == "debug":
             return
@@ -392,12 +422,13 @@ class Workflows(QObject):
         self.bridge.live.done()
         self.mode, self.points = "live", []
         if tool in ("correct", "recover"):
-            uid = self.bridge.live.unit_id if tool == "correct" else None
+            uid = self.bridge.live.unit_id if tool == "correct" else (unit_id or None)
             self.recovery_tool = "Points"
             self.recovery_vertices.clear()
             self._recovery_hover = False
             self._recovery_target = uid or ""
-            receipt = self.match.recovery.open(uid, manual=tool == "correct")
+            manual = tool == "correct" or (uid in state.tracking and state.tracking[uid].manual_recovery_required)
+            receipt = self.match.recovery.open(uid, manual=manual)
             self.refresh(receipt)
         elif tool == "recalibrate":
             receipt = self.match.calibration.begin_recalibration()
@@ -442,12 +473,21 @@ class Workflows(QObject):
         if self._form_kind == "profile":
             receipt = self.match.scene_editing.update_unit_profile(self._unit_id, values, self._reference)
         else:
-            receipt = self.match.scene_editing.add_terrain(self.points, values, self._reference)
+            if self._terrain_form is None:
+                self._form_error = "The terrain draft expired. Finish a new draft."
+                self.changed.emit()
+                return False
+            vertices, reference = self._terrain_form
+            receipt = self.match.scene_editing.add_terrain(vertices, values, reference)
             if receipt.status != "rejected":
-                self.points = []
+                if self.terrain_tool == "Click prompt":
+                    self.match.scene.terrain_clear_prompt()
+                else:
+                    self.points = []
+                self._terrain_form = None
                 state = self.match.snapshot()
                 self._reference = state.source_ref
-                feedback = f"Terrain saved ({len(state.rules.terrain)} total). Click vertices for another polygon, or press Esc / Done."
+                feedback = f"Terrain saved ({len(state.rules.terrain)} total)."
 
         if receipt.status == "rejected":
             self._form_error = receipt.reason
@@ -459,16 +499,67 @@ class Workflows(QObject):
             self._load_profile(self.match.snapshot(), self._unit_id)
         return self.refresh(receipt, feedback=feedback)
 
+    @Slot(str)
+    def setTerrainTool(self, tool):
+        if self.mode != "terrain" or tool == self.terrain_tool or tool not in ("Polygon", "Click prompt"):
+            return
+        state = self.match.snapshot()
+        if not state.registration_editable or (tool == "Click prompt" and not state.terrain_prompt.can_use_sam):
+            return
+        self.match.scene.terrain_clear_prompt()
+        self.terrain_tool, self._terrain_form = tool, None
+        self.refresh()
+
+    def terrain_point_count(self, state):
+        return len(state.terrain_prompt.points) if self.terrain_tool == "Click prompt" else len(self.points)
+
+    def undo_terrain_point(self, state):
+        if not state.registration_editable:
+            return
+        if self.terrain_tool == "Click prompt":
+            if state.terrain_prompt.points:
+                self.refresh(self.match.scene.terrain_undo_point(state.source_ref))
+        elif self.points:
+            self.points.pop()
+            self.refresh()
+
+    @Slot()
+    def clearTerrainPrompt(self):
+        if self.mode == "terrain" and self.terrain_tool == "Click prompt":
+            self._terrain_form = None
+            self.refresh(self.match.scene.terrain_clear_prompt())
+
+    def leave_terrain(self):
+        if self.mode == "terrain":
+            self.match.scene.terrain_clear_prompt()
+            self.mode, self.points, self._terrain_form = "live", [], None
+
+    def _terrain_can_finish(self, state):
+        if self.mode != "terrain" or not state.registration_editable:
+            return False
+        if self.terrain_tool == "Polygon":
+            return len(self.points) >= 3
+        draft = state.terrain_prompt
+        return (draft.can_use_sam and draft.reference == state.source_ref and draft.source_vertices is not None
+                and draft.result_revision == draft.prompt_revision)
+
     @Slot()
     def finishTerrain(self):
-        if self.mode == "terrain" and len(self.points) >= 3:
-            self.show_form("terrain", [
-                ("label", "Label", "Terrain", "text", None),
-                ("kind", "Terrain kind", "blocking", "choice",
-                 [("blocking", "Blocking"), ("difficult", "Difficult"), ("obstacle", "Obstacle"),
-                  ("hill", "Hill"), ("decorative", "Decorative")]),
-                ("height", "Rule height (optional)", None, "number", None),
-            ])
+        state = self.match.snapshot()
+        if not self._terrain_can_finish(state):
+            return
+        if self.terrain_tool == "Click prompt":
+            draft = state.terrain_prompt
+            self._terrain_form = draft.source_vertices, draft.reference
+        else:
+            self._terrain_form = tuple(map(tuple, self.points)), self._reference
+        self.show_form("terrain", [
+            ("label", "Label", "Terrain", "text", None),
+            ("kind", "Terrain kind", "blocking", "choice",
+             [("blocking", "Blocking"), ("difficult", "Difficult"), ("obstacle", "Obstacle"),
+              ("hill", "Hill"), ("decorative", "Decorative")]),
+            ("height", "Rule height (optional)", None, "number", None),
+        ])
 
     @Slot(int)
     def selectReplayStep(self, index):
@@ -484,7 +575,7 @@ class Workflows(QObject):
         if self.bridge.closed:
             return
         state = self.match.snapshot()
-        if state.stage != "register" or state.registration_locked:
+        if not state.registration_editable:
             return
         item = next((t for t in state.rules.terrain if t.get("terrain_id") == terrain_id), None)
         if item is None:
@@ -506,7 +597,7 @@ class Workflows(QObject):
         if self.bridge.closed:
             return
         state = self.match.snapshot()
-        if state.stage != "register" or state.registration_locked:
+        if not state.registration_editable:
             return
         tid = terrain_id or self._selected_terrain_id
         if not tid:
@@ -634,11 +725,15 @@ class Workflows(QObject):
         if action == "undoTerrain":
             self.refresh(self.match.scene_editing.undo_terrain())
         elif action == "cancel":
-            if self.match.snapshot().recovery["committing"]:
+            state = self.match.snapshot()
+            if state.recovery["committing"]:
                 return
+            if state.registration_finishing:
+                self.match.registration.cancel_finish()
             self.match.recovery.cancel()
             self.match.replay.clear()
             self.match.calibration.cancel_recalibration()
+            self.leave_terrain()
             self.mode, self.points = "live", []
             self._selected_terrain_id = ""
             self._terrain_info_open = False
@@ -759,8 +854,8 @@ class Workflows(QObject):
                 self.points.pop()
             self.refresh()
         elif kind in ("recovery", "terrain"):
-            if kind == "terrain" and (state.stage != "register" or state.registration_locked or state.board.homography is None):
-                return False
+            if kind == "terrain" and (not self.match.snapshot().registration_editable or state.board.homography is None):
+                return True
             if kind == "recovery":
                 if self.recovery_tool == "Quad":
                     if state.recovery["busy"] or state.recovery["committing"]:
@@ -792,6 +887,9 @@ class Workflows(QObject):
                 self.refresh(self.match.recovery.point(source, positive, state.source_ref))
             else:
                 source = transform_points([x, y], state.board.homography["inverse_matrix"])
+                if self.terrain_tool == "Click prompt":
+                    self.refresh(self.match.scene.terrain_point(source, positive, state.source_ref))
+                    return True
                 if positive:
                     self.points.append(source.tolist())
                 elif self.points:
@@ -845,6 +943,9 @@ class Workflows(QObject):
         kind = self.kind(state)
         if kind == "recovery":
             return (kind, state.recovery["preview_revision"], self._recovery_hover)
+        if kind == "terrain" and self.terrain_tool == "Click prompt":
+            draft = state.terrain_prompt
+            return (kind, self.terrain_tool, draft.draft_id, draft.points, draft.result_revision)
         if kind in ("terrain", "recalibrate"):
             return (kind, tuple(map(tuple, self.points)), state.board.calibration_version)
         return None
@@ -853,6 +954,8 @@ class Workflows(QObject):
         kind = self.kind(state)
         if kind == "recovery":
             return state.recovery["preview"] is not None
+        if kind == "terrain" and self.terrain_tool == "Click prompt":
+            return bool(state.terrain_prompt.points)
         if kind in ("terrain", "recalibrate"):
             return bool(self.points)
         return False
@@ -860,6 +963,9 @@ class Workflows(QObject):
     def draw_interactive(self, state, rgba):
         kind = self.kind(state)
         scale = max(1.0, rgba.shape[0] / 720.0)
+        if kind == "terrain" and self.terrain_tool == "Click prompt":
+            draw_terrain_prompt(rgba, state.terrain_prompt, scale)
+            return
         if kind == "recovery" and state.recovery["preview"] is not None:
             mask = state.recovery["preview"]["prediction"]["masks"][0]
             if mask.shape == rgba.shape[:2]:

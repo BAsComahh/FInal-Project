@@ -4,11 +4,13 @@ from .contracts import command, CommandReceipt
 import numpy as np
 from components.homography import transform_points
 from components.game_rules.scene import validate_scene, validate_unit_profile
+from components.tracking.status import UnitTracking, withhold_objects
 
 class SceneEditing:
-    def __init__(self, session, geometry):
+    def __init__(self, session, geometry, replay):
         self._session, self.geometry = session, geometry
         self._data = session.data
+        self._replay = replay
 
     def changed(self, *, refresh_inputs=True):
         self._session.trays.invalidate()
@@ -18,9 +20,74 @@ class SceneEditing:
         self.geometry.invalidate()
 
     def validate(self, reference):
+        self._session.require_registration_idle()
         if (self._session.closed or reference.generation != self._session.generation or
                 reference.calibration_version != self._data.board.calibration_version):
             raise ValueError("Scene edit belongs to an expired session or calibration.")
+
+    @command
+    def remove_unit(self, unit_id, reference):
+        self._set_removed(unit_id, reference, removed=True)
+
+    @command
+    def restore_unit(self, unit_id, reference):
+        self._set_removed(unit_id, reference, removed=False)
+
+    def _set_removed(self, unit_id, reference, *, removed):
+        self.validate(reference)
+        session, data = self._session, self._data
+        worker = session.worker
+        request = worker.request or {}
+        if (session.offline_sampling or self._replay.active or not session.registration_locked
+                or not session.playback_started or session.pending_play or session.calibration.active
+                or request.get("kind") == "recalibrate"):
+            raise ValueError("Remove and Restore require an online Live match.")
+        obj = data.units.object_for(unit_id)
+        if obj is None:
+            raise ValueError("Unit is no longer registered.")
+        profile = data.unit_profile(unit_id)
+        if (profile.get("removed") is True) == removed:
+            raise ValueError("Unit is already removed." if removed else "Unit is already on the Live roster.")
+
+        source = session.source.metadata()
+        with worker.decision_lock:
+            worker.target_revisions[unit_id] = worker.target_revisions.get(unit_id, 0) + 1
+            if removed:
+                session.automatic_recovery.retire_unit(unit_id)
+                recovery = session.recovery
+                in_flight = (request.get("recovery_object_id") == obj
+                             and recovery.owns_candidate(request.get("recovery_candidate")))
+                if in_flight or obj == recovery.pending_binding or unit_id in (recovery.manual_target, recovery.review_unit_id):
+                    recovery.cancel(force=True)
+            data.units.units[unit_id]["attributes"]["removed"] = removed
+            state = data.tracking.setdefault(unit_id, UnitTracking())
+            state.active = not (removed or profile.get("routed") is True)
+            state.visibility = False
+            state.disappeared_time = source["timestamp_seconds"] if state.active else None
+            state.manual_recovery_required = state.active
+            state.recovery_phase = "manual" if state.active else "idle"
+            state.recovery_note = "Removed by operator" if removed else None
+            state.last_accepted_position = state.recovery_update_error = None
+            state.usable_streak = 0
+            if state.active:
+                state.status = "failed"
+                state.recovery_note = "Restored; mark unit to recover"
+                worker.missing_competitor_version += 1
+
+        current = data.current
+        prediction = current.prediction
+        inactive = set(prediction.get("inactive_ids", ())) - {obj}
+        unavailable = set(prediction.get("unavailable_ids", ())) - {obj}
+        (unavailable if state.active else inactive).add(obj)
+        current.prediction = withhold_objects(prediction, sorted(inactive), sorted(unavailable))
+        current.overlay_epoch += 1
+        session.invalidate_trays((obj,))
+        data.rules.fronts.pop(obj, None)
+        worker.facing_states.pop(obj, None)
+        session._geometry_visible = session._visible_geometry_ids()
+        self.geometry.invalidate()
+        session.mark_changed()
+        data.record_history(kind="manual_state", source=source)
 
     @command
     def update_unit_profile(self, unit_id, values, reference):
@@ -70,6 +137,18 @@ class SceneEditing:
         if item.get("polygon_image") is not None and self._data.board.image_to_plane is not None:
             return transform_points(item["polygon_image"], self._data.board.image_to_plane).tolist()
         raise ValueError("Confirm the table boundary before editing terrain.")
+
+    @command
+    def terrain_point(self, source_point, positive, reference):
+        return self._session.terrain_prompt.point(source_point, positive, reference)
+
+    @command
+    def terrain_undo_point(self, reference):
+        return self._session.terrain_prompt.undo(reference)
+
+    @command
+    def terrain_clear_prompt(self):
+        self._session.terrain_prompt.clear()
 
     @command
     def add_terrain(self, source_vertices, values, reference):
@@ -132,6 +211,7 @@ class SceneEditing:
 
     @command
     def undo_terrain(self):
+        self._session.require_registration_idle()
         if self._session.closed:
             raise ValueError("Match is closed.")
         if self._session.registration_locked:

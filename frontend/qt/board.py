@@ -13,6 +13,26 @@ from PySide6.QtQuick import QQuickImageProvider
 from components.homography import transform_points
 from frontend.shared.layers import QueryLayers
 
+
+def draw_terrain_prompt(rgba, draft, scale):
+    if draft.mask is not None and draft.mask.shape == rgba.shape[:2]:
+        rgba[draft.mask] = (130, 212, 92, 50)
+    if draft.polygon_image is not None:
+        polygon = np.rint(draft.polygon_image).astype(np.int32)
+        cv2.polylines(rgba, [polygon], True, (28, 22, 14, 235), round(4 * scale), cv2.LINE_AA)
+        cv2.polylines(rgba, [polygon], True, (150, 218, 100, 255), round(2 * scale), cv2.LINE_AA)
+    radius = round(9 * scale)
+    arm = round(4 * scale)
+    for x, y, positive in draft.points:
+        px, py = round(x), round(y)
+        fill = (150, 218, 100, 255) if positive else (100, 120, 250, 255)
+        ink = (28, 22, 14, 255)
+        cv2.circle(rgba, (px, py), radius + 2, ink, -1, cv2.LINE_AA)
+        cv2.circle(rgba, (px, py), radius, fill, -1, cv2.LINE_AA)
+        cv2.line(rgba, (px - arm, py), (px + arm, py), ink, 2, cv2.LINE_AA)
+        if positive:
+            cv2.line(rgba, (px, py - arm), (px, py + arm), ink, 2, cv2.LINE_AA)
+
 # Tightly harmonized team palettes in BGR so adjacent units remain distinguishable
 # without drifting into the amber selection highlight or Recovery yellow-gold.
 SIDE_A_BGR = (
@@ -548,6 +568,7 @@ class BoardRenderer:
         size = state.current.frame.shape[1::-1]
         return (
             state.source_ref.generation,
+            state.current.overlay_epoch,
             state.current.view_revision,
             selected if state.stage == "register" else None,
             selected_terrain if state.stage == "register" else "",
@@ -591,7 +612,9 @@ class BoardRenderer:
             state, selected=selected, masks=masks, trays=trays,
             labels=labels, terrain=terrain, selected_terrain=selected_terrain,
         )
-        synchronous = synchronous or not state.playing
+        synchronous = (synchronous or not state.playing
+                       or (self._overlay_key is not None and self._overlay_key[:2] != key[:2])
+                       or (self._in_flight_key is not None and self._in_flight_key[:2] != key[:2]))
         if synchronous:
             # In-flight work predates the synchronous display state.
             self._pending_overlay = self._in_flight_key = None
@@ -613,9 +636,9 @@ class BoardRenderer:
 
     def suspend_overlay(self):
         """Drop queued Live work while Replay owns the visible board."""
-        self._pending_overlay = None
+        self._pending_overlay = self._in_flight_key = None
 
-    def poll_overlay(self, current_generation=None):
+    def poll_overlay(self, current_generation, overlay_epoch):
         if self._future is None or not self._future.done():
             return False, None
         future, self._future = self._future, None
@@ -625,7 +648,7 @@ class BoardRenderer:
         except Exception:
             self._start_pending()
             return False, None
-        if in_flight_key is None or (current_generation is not None and key[0] != current_generation):
+        if in_flight_key is None or key[:2] != (current_generation, overlay_epoch):
             self._start_pending()
             return False, None
         if key == self._overlay_key:

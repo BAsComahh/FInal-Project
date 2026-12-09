@@ -167,11 +167,11 @@ class TrayWorker:
             return request, None, error
         return request, prediction, None
 
-    def accept(self, request, *, valid=True):
+    def accept(self, request, *, valid=True, excluded=()):
         if self.awaiting is None or request.get("tray_epoch") != self.epoch:
             return False
         if valid:
-            self.attempts = request.get("tray_attempts") or {}
+            self.attempts = {obj: row for obj, row in (request.get("tray_attempts") or {}).items() if obj not in excluded}
         self.awaiting = None
         return valid
 

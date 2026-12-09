@@ -71,6 +71,7 @@ class CurrentSnapshot:
     view_revision: int
     geometry_frame: object = None
     geometry_revision: int = 0
+    overlay_epoch: int = 0
 
 
 @dataclass(frozen=True)
@@ -108,6 +109,22 @@ class TrackingSnapshot:
     recovery_phase: str | None
     recovery_note: str | None
     recovery_update_error: str | None = None
+    manual_recovery_required: bool = False
+
+
+@dataclass(frozen=True)
+class TerrainPromptSnapshot:
+    draft_id: int = 0
+    prompt_revision: int = 0
+    result_revision: int | None = None
+    reference: FrameRef | None = None
+    points: tuple = ()
+    busy: bool = False
+    source_vertices: tuple | None = None
+    polygon_image: tuple | None = None
+    mask: np.ndarray | None = None
+    error: str = ""
+    can_use_sam: bool = False
 
 
 @dataclass(frozen=True)
@@ -144,3 +161,9 @@ class MatchSnapshot:
     registration_prompts: object
     recovery: object
     registration_unconfirmed: tuple[int, ...] = ()
+    terrain_prompt: TerrainPromptSnapshot = TerrainPromptSnapshot()
+    registration_finishing: bool = False
+
+    @property
+    def registration_editable(self):
+        return self.stage == "register" and not self.registration_locked and not self.registration_finishing

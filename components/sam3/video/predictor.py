@@ -19,6 +19,8 @@ class VideoPredictor:
         self.load_progress = None
         self.index = 0
         self.source_frame = None
+        self._prepared_cache_key = None
+        self._terrain_session = self._terrain_cache_key = None
 
     def load(self):
         if self.model is not None:
@@ -52,10 +54,12 @@ class VideoPredictor:
         """Reuse loaded weights in a draft with no mutable live session."""
         clone = copy(self)
         clone.session = None
+        clone._terrain_session = None
         clone.reset()
         return clone
 
     def reset(self):
+        self.clear_terrain_session()
         if self.session is not None:
             if self.session.processed_frames is not None:
                 self.session.processed_frames.clear()
@@ -63,6 +67,7 @@ class VideoPredictor:
         self.session = None
         self.index = 0
         self.source_frame = None
+        self._prepared_cache_key = None
 
     def _select_frame(self, source_frame, *, advance=False):
         if source_frame is None:
@@ -76,21 +81,24 @@ class VideoPredictor:
                 self.index += 1
         self.source_frame = source_frame
 
-    def _session(self):
+    def _new_session(self):
         import torch
 
+        return configure_video_session(
+            self.processor.init_video_session(
+                inference_device=self.device, inference_state_device="cpu",
+                video_storage_device="cpu", processing_device="cpu", dtype=torch.float32,
+            ),
+            self.device,
+        )
+
+    def _session(self):
         self.load()
         bind_cuda_device(self.device)
         if self.session is None:
-            self.session = configure_video_session(
-                self.processor.init_video_session(
-                    inference_device=self.device, inference_state_device="cpu",
-                    video_storage_device="cpu", processing_device="cpu", dtype=torch.float32,
-                ),
-                self.device,
-            )
+            self.session = self._new_session()
 
-    def prepare_initial_frame(self, frame, *, source_frame=None):
+    def prepare_initial_frame(self, frame, *, source_frame=None, cache_key=None):
         """Precompute the real first frame using the installed backend's cache API."""
         import torch
 
@@ -98,6 +106,7 @@ class VideoPredictor:
         if self.index != 0 or self.session.obj_ids:
             raise ValueError("Prepare the initial frame before adding objects")
         self.load_progress = ("Preparing first-frame features", None, None)
+        self._prepared_cache_key = None
         try:
             self._select_frame(source_frame)
             pixels = self._frame_inputs(frame).pixel_values[0]
@@ -111,8 +120,46 @@ class VideoPredictor:
                 })
             if torch.device(self.device).type == "cuda":
                 torch.cuda.synchronize(self.device)
+            self._prepared_cache_key = cache_key
         finally:
             self.load_progress = None
+
+    def clear_terrain_session(self):
+        draft = self._terrain_session
+        self._terrain_session = self._terrain_cache_key = None
+        if draft is not None:
+            if draft.processed_frames is not None:
+                draft.processed_frames.clear()
+            draft.reset_inference_session()
+
+    def segment_terrain_points(self, frame, points, labels, *, cache_key):
+        """Decode the current first-frame prompt in its own tracking session."""
+        import torch
+
+        self.load()
+        bind_cuda_device(self.device)
+        height, width = frame.shape[:2]
+        with torch.inference_mode():
+            if self._terrain_session is None or self._terrain_cache_key != cache_key:
+                self.clear_terrain_session()
+                draft = self._new_session()
+                features = (self.session.cache.get_vision_features(0)
+                            if self.session is not None and cache_key is not None
+                            and self._prepared_cache_key == cache_key else None)
+                if features is None:
+                    draft.add_new_frame(self._frame_inputs(frame).pixel_values[0], frame_idx=0)
+                else:
+                    draft.cache.cache_vision_features(0, features)
+                self._terrain_session, self._terrain_cache_key = draft, cache_key
+            draft = self._terrain_session
+            self.processor.add_inputs_to_inference_session(
+                inference_session=draft, frame_idx=0, obj_ids=1,
+                input_points=[[list(map(list, points))]], input_labels=[[list(labels)]],
+                original_size=(height, width), clear_old_inputs=True,
+            )
+            outputs = self.model(inference_session=draft, frame_idx=0, run_mem_encoder=False)
+            mask = self.processor.post_process_masks([outputs.pred_masks], [(height, width)])[0]
+        return mask.detach().cpu().numpy().astype(bool).reshape(height, width)
 
     def _frame_inputs(self, frame):
         rgb = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))

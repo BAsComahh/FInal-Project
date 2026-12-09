@@ -2,7 +2,7 @@
 from copy import deepcopy
 import json
 from pathlib import Path
-from threading import Event, Lock
+from threading import Event
 from time import perf_counter
 
 from . import config
@@ -95,6 +95,8 @@ class AutomaticRecovery:
         recovery = self._session.recovery
         manual_target = recovery.manual_target if recovery is not None and recovery.active else None
         for uid in failed - self.records.keys() - {manual_target}:
+            if data.tracking[uid].manual_recovery_required:
+                continue
             self.records[uid] = {}
             self._phase(uid, "queued", "Waiting for one automatic search")
 
@@ -111,11 +113,15 @@ class AutomaticRecovery:
         if not ids:
             return None
         # All currently missing references guard identity conflicts; only queued IDs get a new attempt.
-        targets = [{"unit_id": uid, "object_id": obj} for obj, uid in data.units.bindings.items()
+        targets = [{"unit_id": uid, "object_id": obj, "manual_only": state.manual_recovery_required}
+                   for obj, uid in data.units.bindings.items()
                    if (state := data.tracking.get(uid)) is not None and state.active and state.status == "failed"]
         normal = sorted(session._visible_geometry_ids() & data.units.bindings.keys())
+        worker = session.worker
         self.batch = {"cancelled": Event(), "unit_ids": ids, "targets": targets,
-                      "unit_decisions": {}, "decision_lock": Lock(),
+                      "unit_decisions": {}, "decision_lock": worker.decision_lock,
+                      "target_revisions": {uid: worker.target_revisions.get(uid, 0) for uid in ids},
+                      "missing_competitor_version": worker.missing_competitor_version,
                       "reference_folder": str(data.reference_folder), "normal_ids": normal,
                       "similarity": config.AUTO_RECOVERY_SIMILARITY, "margin": config.AUTO_RECOVERY_MARGIN,
                       "overlap_limit": session.auto_recovery_overlap,
@@ -142,7 +148,7 @@ class AutomaticRecovery:
         rows = {row["unit_id"]: row for row in request.get("automatic_rows", [])}
         decisions = batch["unit_decisions"]
         for uid in batch["unit_ids"]:
-            if decisions.get(uid) == "manual":
+            if decisions.get(uid) in ("manual", "removed"):
                 continue
             state = self._session.data.tracking.get(uid)
             if uid not in self.records or state is None or not state.active or state.status != "failed":
@@ -155,13 +161,21 @@ class AutomaticRecovery:
                                  "diagnostics": _search_diagnostics(row)}
             self._phase(uid, "review" if candidate is not None else "manual",
                         str(error) if error is not None else row.get("reason", "Automatic search could not recover this unit"))
-        for uid, decision in decisions.items():
-            if decision == "manual":
-                self._cancel_unowned_candidate(rows.get(uid, {}).get("candidate"))
+        for row in rows.values():
+            self._cancel_unowned_candidate(row.get("candidate"))
 
     def _cancel_unowned_candidate(self, candidate):
-        if candidate is not None and not any(row.get("candidate") is candidate for row in self.records.values()):
+        if (candidate is not None and not self._session.recovery.owns_candidate(candidate)
+                and not any(row.get("candidate") is candidate for row in self.records.values())):
             candidate.cancel()
+
+    def retire_unit(self, uid):
+        """Called under the worker decision lock when an operator removes a target."""
+        if self.batch is not None:
+            self.batch["unit_decisions"][uid] = "removed"
+        record = self.records.pop(uid, None)
+        if record is not None:
+            self._cancel_unowned_candidate(record.get("candidate"))
 
     def take_over_manually(self, uid):
         batch = self.batch
@@ -214,7 +228,8 @@ class AutomaticRecovery:
 
     def retry(self, uid):
         state = self._session.data.tracking.get(uid)
-        if uid not in self.records or state is None or not state.active or state.status != "failed":
+        if (uid not in self.records or state is None or not state.active
+                or state.status != "failed" or state.manual_recovery_required):
             return False
         record = self.records[uid]
         if record.get("candidate") is not None:
@@ -225,7 +240,8 @@ class AutomaticRecovery:
 
     def invalidate(self, reason, *, reset=False):
         if self.batch is not None:
-            self.batch["cancelled"].set()
+            with self.batch["decision_lock"]:
+                self.batch["cancelled"].set()
             self.batch = None
         for uid, record in self.records.items():
             if record.get("candidate") is not None:
@@ -238,10 +254,14 @@ class AutomaticRecovery:
     def accept_worker_result(self, request, prediction, error):
         session = self._session
         valid = self.valid(request)
-        if request.get("automatic_consumed"):
-            session.invalidate_recovery_trays(request["automatic_consumed"])
+        revisions = request["automatic_request"]["target_revisions"]
+        consumed_ids = [obj for obj in request.get("automatic_consumed", ())
+                        if (uid := session.data.units.bindings.get(obj)) in revisions
+                        and session.worker.target_current(uid, revisions[uid])]
+        if consumed_ids:
+            session.invalidate_recovery_trays(consumed_ids)
         rows = {row["object_id"]: row for row in request.get("automatic_rows", ())}
-        for obj in request.get("automatic_consumed", []):
+        for obj in consumed_ids:
             row = rows.get(obj, {})
             failure = error or row.get("update_error") or request.get("automatic_error")
             if (valid and self.current_attempt(request, row["unit_id"]) and error is None
@@ -251,7 +271,7 @@ class AutomaticRecovery:
                                               source=session.source.metadata(), disappearance_seconds=session.disappearance_seconds,
                                               method="automatic")
                     session.worker.commit_facing(request, (obj,))
-                    session.trays.attempts.update(request.get("tray_attempts") or {})
+                    session.merge_tray_attempts(request)
                     session.prediction_raw_frame = request.get("raw_frame")
                     session._geometry_visible.update(session._visible_geometry_ids() & {obj})
                     self._log(row["unit_id"], None, row["reason"], _search_diagnostics(row))

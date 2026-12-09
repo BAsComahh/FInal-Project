@@ -6,6 +6,7 @@ Item {
     id: hud
     required property var viewData
     property bool offline: false
+    property bool canRecover: false
     property rect imageRect: Qt.rect(0, 0, width, height)
     readonly property Theme theme: Theme {}
     visible: viewData.selected
@@ -364,6 +365,7 @@ Item {
                 readonly property real rad: modelData.angle * Math.PI / 180
                 readonly property bool isCorrect: modelData.tool === "correct"
                 visible: hud.viewData.tool === "select" && (!hud.offline || modelData.tool === "distance")
+                         && (!isCorrect || hud.canRecover)
                 width: isCorrect ? 94 : 114
                 height: isCorrect ? 32 : 38
                 x: hud.arcCx + hud.arcRx * Math.cos(rad) - width / 2

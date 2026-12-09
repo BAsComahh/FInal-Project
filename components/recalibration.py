@@ -68,6 +68,8 @@ def prepare_recalibration(data, source_frame, corners, boundary, board_size_mm, 
                      parity=None, source="recalibrated_estimate")
 
     unseeded = {obj: unit for obj, unit in active_bindings.items() if obj not in ids}
+    recoverable = tuple(obj for obj in data.units.bindings if obj not in ids)
     return {"board": board, "rules": rules, "frame": result["image"],
-            "prediction": {"object_ids": ids, "masks": np.stack(masks), "unseeded_ids": tuple(unseeded)},
+            "prediction": {"object_ids": ids, "masks": np.stack(masks), "unseeded_ids": tuple(unseeded),
+                           "recoverable_ids": recoverable},
             "unseeded_units": list(unseeded.values())}

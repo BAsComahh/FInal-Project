@@ -586,6 +586,7 @@ class EdgeTamTracker:
         self.session, self.object_ids = session, object_ids
         self.registration_order = (tuple(registration_order) if registration_order is not None
                                    else tuple(object_ids) + tuple(recoverable_ids))
+        self._compact_roster = registration_order is not None
         self._recoverable_ids = frozenset(recoverable_ids)
         self._registration_homography = registration_homography
         self._registration_seeds = registration_seeds

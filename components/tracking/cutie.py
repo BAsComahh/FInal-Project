@@ -133,11 +133,23 @@ class CutieTracker:
         rgb = np.ascontiguousarray(frame[..., ::-1].transpose(2, 0, 1))
         return torch.from_numpy(rgb).to(device=self.device, dtype=torch.float32).div_(255)
 
-    def _prediction(self, output_prob, processor, object_ids, index, shape):
+    def _prediction(self, output_prob, processor, object_ids, index, shape, *, excluded_object_ids=()):
+        if output_prob.ndim == 4 and output_prob.shape[0] == 1:
+            output_prob = output_prob.squeeze(0)
+        excluded = set(excluded_object_ids)
+        excluded_labels = {label for label, obj in enumerate(object_ids, start=1) if obj in excluded}
+        if excluded_labels:
+            # Cutie's channels are compact even when some registration labels were never seeded.
+            excluded_channels = [channel for channel, obj in processor.object_manager.tmp_id_to_obj.items()
+                                 if obj.id in excluded_labels]
+            if excluded_channels:
+                output_prob = output_prob.clone()
+                output_prob[excluded_channels] = -1.0
         labels = processor.output_prob_to_mask(output_prob).detach().cpu().numpy()
         if labels.shape != shape:
             raise RuntimeError(f"Cutie returned mask shape {labels.shape}; expected {shape}")
         masks = np.stack([labels == label for label in range(1, len(object_ids) + 1)])
+        masks[[label - 1 for label in excluded_labels]] = False
         return {"object_ids": list(object_ids), "masks": masks, "frame_idx": index}
 
     def initialize(self, frame, object_ids, masks, *, source_frame=None):
@@ -176,7 +188,7 @@ class CutieTracker:
         self.index, self.source_frame, self._image_shape = 0, source_frame, shape
         return {**prediction, "source_frame_index": source_frame}
 
-    def propagate(self, frame, *, source_frame=None):
+    def propagate(self, frame, *, source_frame=None, excluded_object_ids=(), retain_probabilities=False):
         """Consume one later frame without replay, lookahead, or prompt edits."""
         if self.processor is None:
             raise ValueError("Initialize Cutie with the registered masks before propagation")
@@ -188,16 +200,23 @@ class CutieTracker:
             raise ValueError("Cutie propagation requires a strictly later source frame")
         import torch
 
+        processor, object_ids = self.processor, tuple(self.object_ids)
+        index, shape = self.index + 1, self._image_shape
+
+        def project(excluded):
+            with torch.inference_mode():
+                return self._prediction(output_prob, processor, object_ids, index, shape, excluded_object_ids=excluded)
+
         try:
             with torch.inference_mode():
-                output_prob = self.processor.step(self._frame_tensor(frame))
-                prediction = self._prediction(
-                    output_prob, self.processor, self.object_ids, self.index + 1, self._image_shape,
-                )
+                output_prob = processor.step(self._frame_tensor(frame))
+            prediction = project(excluded_object_ids)
         except Exception:
             # A failed official step can leave partially updated memory; do not reuse it.
             self.reset()
             raise
         self.index += 1
         self.source_frame = source_frame
+        if retain_probabilities:
+            prediction["_cutie_reproject"] = project
         return {**prediction, "source_frame_index": source_frame}

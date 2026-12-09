@@ -8,6 +8,8 @@ Registration 可用 **Rectangle**（左键按住拖拽，半透明选区预览�
 
 Registration 工具栏现提供 **Terrain** 与 **Undo terrain**（桌角确认后即可使用，无需等待 SAM3 就绪）：进入 Terrain 后左键依次点多边形顶点、右键或顶部 **Undo** 撤回草稿点，满 3 点后点 **Save polygon** 填写名称、类别与可选 Height（Obstacle 自动固定为 1），保存后停留在 Terrain 模式以便连续标注，点 **Done** 或 `Esc` 返回单位注册；右侧同步切换为 `TerrainPanel`，列出全部已保存地形供随时点选修改属性或二步确认任意删除。在注册 **Assign** 模式下点选画布上未被单位遮挡的已有地形（或其地形名牌），也会像 Live 单位卡一样在旁弹出可拖动的 `TerrainHud` 数据卡，点卡上的 **Info** 即在右侧展开 `TerrainPanel` 进行配置或删除。**Undo terrain** 继续保留作为快速撤销最后一块地形的快捷入口。`Save`／`Start video` 锁定注册后，Live 与 Replay 只读显示已保存地形并用于规则查询。
 
+Terrain 默认选择 **Polygon**。SAM3 就绪后可切换到 **Click prompt**，左键加入正点，右键加入负点。**Undo** 撤掉最后一点，**Clear** 清空当前草稿。检查候选 mask 和实际要保存的多边形后，点 **Finish** 或按 Enter 打开同一个地形表单。SAM3 加载或出错时仍可使用 **Polygon**。若 **Save**／**Start video** 正在等待地形推理结束，注册编辑暂时锁定，点 **Cancel** 或按 Esc 可继续编辑。
+
 各工具栏统一使用 `OverlayToggles.qml` 提供 `Overlays` 总开关（快捷键 `O`，记忆并恢复上次开关组合）与 `Masks`、`Trays`、`Labels`（胶囊名牌及引线，画布与 Replay 优先展示兵种名称如 `Mage`、`Ice Queen`，无名称时回退实例 ID）、`Terrain` 四项独立图层开关（Replay 显示 `Overlays`／`Trays`／`Labels`）。所有开关仅控制显示可见性：关闭 `Masks` 与 `Trays` 时仍可单独开启 `Labels` 查看单位名牌；关闭 `Trays` 时后台矩形拟合与连续 `Distance`／`LOS`／`Move` 几何查询照常运行。Live 中，仍有 mask 的单位拟合失败时以虚线保留最后接纳的框。新拟合通过后显示新的实线框。规则查询和历史使用当前验收结果。
 
 Qt 是桌面视频客户端。它通过 MatchApplication 提供注册及存档载入、Live、恢复、B08、表单和 Replay。真实模型、原生交互仍待完整验收。

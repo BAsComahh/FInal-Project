@@ -8,6 +8,7 @@ from PySide6.QtCore import QObject, Property, QTimer, QUrl, Signal, Slot
 from application.contracts import CommandReceipt
 from components.homography import transform_points
 from components.homography.geometry import order_corners
+from frontend.presentation import live_units
 from .board import BoardImages, BoardRenderer
 from .live import LiveSelection, MOVE_ORDERS
 from .workflows import Workflows
@@ -56,7 +57,7 @@ class MatchBridge(QObject):
         self._catalog_key = None
         self._catalog_progress = {}
         self._badges = []
-        self._uncertainty = dict(rowsA=[], rowsB=[], count=0, showFacing=False)
+        self._uncertainty = dict(rowsA=[], rowsB=[], removedRows=[], removedCount=0, totalCount=0, generation=-1)
         self._shown = self._video_key = self._published_key = None
         self._image_revision = 0
         self._overlay_revision = 0
@@ -122,7 +123,7 @@ class MatchBridge(QObject):
             self._local_revision += 1
         state = self.match.snapshot()
         if not self.offline and self.flow.kind(state) != "replay":
-            overlay_done, overlay_rgba = self.renderer.poll_overlay(state.source_ref.generation)
+            overlay_done, overlay_rgba = self.renderer.poll_overlay(state.source_ref.generation, state.current.overlay_epoch)
             if overlay_done:
                 self.images.publish(overlay_rgba, kind="overlay")
                 self._has_overlay = overlay_rgba is not None
@@ -140,9 +141,7 @@ class MatchBridge(QObject):
         self._snapshot = state
         self._published_key = key
         self.flow.publish(state, calibration)
-        uncertainty = (dict(rowsA=[], rowsB=[], count=0, showFacing=False)
-                       if self.offline else self.live.uncertainty(state))
-        if uncertainty != self._uncertainty:
+        if not self.offline and (uncertainty := live_units(state)) != self._uncertainty:
             self._uncertainty = uncertainty
             self.uncertaintyChanged.emit()
         live = state.stage in ("playback", "recalibrate")
@@ -237,7 +236,7 @@ class MatchBridge(QObject):
         age = (max(0, state.source_ref.timestamp_seconds - observation.timestamp_seconds)
                if observation is not None else None)
         geometry = (prediction or {}).get("geometry_metadata")
-        editable = state.stage == "register" and not state.registration_locked
+        editable = state.registration_editable
         terrain_active = editable and flow_kind == "terrain"
         calibration_error = calibration["error"] if calibration else None
         self._view = dict(
@@ -250,6 +249,7 @@ class MatchBridge(QObject):
             offlinePosition=self.match.offline_position if self.offline else 0,
             offlineObservation=state.note if self.offline else "",
             locked=state.registration_locked,
+            registrationFinishing=state.registration_finishing,
             editable=editable,
             ready=state.startup_ready and not state.model_failed,
             mode=self.mode,
@@ -271,7 +271,8 @@ class MatchBridge(QObject):
                 dict(id=int(obj), label=f"{state.units.bindings[obj]} · Mask {obj}")
                 for obj in sorted(unconfirmed_ids & state.units.bindings.keys()) if obj in object_ids
             ],
-            undo=bool(self.flow.points) if terrain_active else (not self.offline and (bool(self._manual_vertices) or self.match.registration.can_undo)),
+            undo=(self.flow.terrain_point_count(state) > 0 if terrain_active else
+                  not self.offline and (bool(self._manual_vertices) or self.match.registration.can_undo)),
             typesA=self._catalog_a,
             typesB=self._catalog_b,
             types=self._catalog,
@@ -299,6 +300,8 @@ class MatchBridge(QObject):
             geometryTime=f"{geometry['timestamp_seconds']:.2f}" if geometry else "—",
             playing=state.playing,
             pendingPlay=state.pending_play,
+            canRecover=(not self.offline and state.tracker_name == "edgetam" and state.tracker_initialized
+                        and state.registration_locked and not state.model_failed),
             console=self._console,
             reference=str(state.reference_folder or ""),
             masks=self.show_masks,
@@ -393,7 +396,7 @@ class MatchBridge(QObject):
 
     @Slot(float, float, bool, int)
     def click(self, x, y, positive, image_revision):
-        if self._closed:
+        if self._closed or self.match.snapshot().registration_finishing:
             return
         if image_revision != self._image_revision or self._shown is None:
             self.notice = "The displayed frame changed. Please click again."
@@ -664,15 +667,15 @@ class MatchBridge(QObject):
 
     @Slot()
     def undo(self):
+        if self.match.snapshot().registration_finishing:
+            return
         if self._snapshot.stage == "table":
             if self.table_mode == "manual" and self.corner_points:
                 self.corner_points.pop()
                 self.corners = None
             self.refresh_view()
         elif self.flow.mode == "terrain":
-            if self.flow.points:
-                self.flow.points.pop()
-                self.refresh_view()
+            self.flow.undo_terrain_point(self.match.snapshot())
         else:
             if self._manual_vertices:
                 self._manual_vertices.pop()
@@ -746,7 +749,7 @@ class MatchBridge(QObject):
             if self.flow.points:
                 self.refresh_view(CommandReceipt("rejected", "Finish or cancel the terrain polygon before saving."))
                 return
-            self.flow.mode = "live"
+            self.flow.leave_terrain()
         self._clear_terrain_ui()
         self.refresh_view(self.match.registration.finish_registration())
 
@@ -761,7 +764,7 @@ class MatchBridge(QObject):
             if self.flow.points:
                 self.refresh_view(CommandReceipt("rejected", "Finish or cancel the terrain polygon before starting."))
                 return
-            self.flow.mode = "live"
+            self.flow.leave_terrain()
         self._clear_terrain_ui()
         self.refresh_view(self.match.start())
 
@@ -812,6 +815,24 @@ class MatchBridge(QObject):
         if not self._closed:
             self.live.inspect(unit_id, self.match.snapshot())
             self.refresh_view()
+
+    @Slot(str, int)
+    def removeUnit(self, unit_id, generation):
+        self._set_unit_removed(unit_id, generation, removed=True)
+
+    @Slot(str, int)
+    def restoreUnit(self, unit_id, generation):
+        self._set_unit_removed(unit_id, generation, removed=False)
+
+    def _set_unit_removed(self, unit_id, generation, *, removed):
+        if self._closed or self.offline:
+            return
+        state = self.match.snapshot()
+        if (state.stage != "playback" or self.flow.kind(state) != "live"
+                or state.source_ref.generation != generation or self.flow.state["profileOpen"]):
+            return
+        command = self.match.scene.remove_unit if removed else self.match.scene.restore_unit
+        self.refresh_view(command(unit_id, state.source_ref))
 
     @Slot(float, float)
     def moveUnitCard(self, x, y):

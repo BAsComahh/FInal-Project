@@ -26,8 +26,8 @@ ApplicationWindow {
                                                  && !window.modalOpen && !window.textInputActive && !workflowControls.offlineScrubbing
     readonly property bool tableDimensions: window.table && s.tableMode === "dimensions"
     readonly property bool liveProfileOpen: window.live && window.flowKind === "live" && Boolean(flow.state.profileOpen)
-    readonly property bool liveUncertaintyOpen: !s.offline && window.live && window.flowKind === "live" && !flow.state.profileOpen && ui.uncertainty.count > 0
-    readonly property bool liveSideOpen: liveProfileOpen || liveUncertaintyOpen
+    readonly property bool liveUnitsOpen: !s.offline && window.live && window.flowKind === "live" && !flow.state.profileOpen && ui.uncertainty.totalCount > 0
+    readonly property bool liveSideOpen: liveProfileOpen || liveUnitsOpen
     readonly property real liveSideWidth: liveProfileOpen
         ? (window.width < 1000 ? 276 : 304)
         : (window.width < 1000 ? 260 : 292)
@@ -156,7 +156,7 @@ ApplicationWindow {
                 Text {
                     text: {
                         if (window.table) return "Frame the battlefield"
-                        if (window.terrainMode) return "Terrain polygon editor"
+                        if (window.terrainMode) return "Terrain editor"
                         if (!window.live) return "Build the starting board"
                         if (s.offline && flowKind !== "replay") return "Offline result"
                         if (flowKind === "replay") return "Historical board"
@@ -279,16 +279,23 @@ ApplicationWindow {
                     objectName: "saveRegistration"
                     text: s.locked ? "Saved" : "Save"
                     shortcut: s.locked ? "" : "S"
-                    visible: !window.table && !window.live
+                    visible: !window.table && !window.live && !s.registrationFinishing
                     enabled: s.editable && s.ready
                     onClicked: ui.finish()
+                }
+                ConsoleButton {
+                    objectName: "cancelRegistrationFinish"
+                    text: "Cancel"
+                    shortcut: "Esc"
+                    visible: s.registrationFinishing
+                    onClicked: flow.action("cancel")
                 }
                 ConsoleButton {
                     objectName: "startPlayback"
                     text: s.pendingPlay ? "Starting…" : "Start video"
                     primary: true
                     visible: !window.table && !window.live
-                    enabled: s.ready
+                    enabled: s.ready && !s.registrationFinishing
                     onClicked: ui.start()
                 }
             }
@@ -473,7 +480,7 @@ ApplicationWindow {
                 }
             }
 
-            // Registration terrain polygon toolbar
+            // Registration terrain toolbar
             Rectangle {
                 visible: window.terrainMode
                 Layout.fillWidth: true
@@ -507,6 +514,23 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             spacing: 8
 
+                            ConsoleButton {
+                                objectName: "terrainPolygonTool"
+                                text: "Polygon"
+                                implicitHeight: 32
+                                active: flow.state.terrainTool === "Polygon"
+                                onClicked: flow.setTerrainTool("Polygon")
+                            }
+                            ConsoleButton {
+                                objectName: "terrainClickPromptTool"
+                                text: "Click prompt"
+                                implicitHeight: 32
+                                active: flow.state.terrainTool === "Click prompt"
+                                enabled: flow.state.canUseTerrainSam
+                                tooltipText: flow.state.terrainSamHint
+                                onClicked: flow.setTerrainTool("Click prompt")
+                            }
+
                             Rectangle {
                                 implicitWidth: regTerCntTxt.implicitWidth + 16
                                 implicitHeight: 32
@@ -516,7 +540,8 @@ ApplicationWindow {
                                 Text {
                                     id: regTerCntTxt
                                     anchors.centerIn: parent
-                                    text: "Vertices · " + flow.state.pointCount
+                                    text: flow.state.terrainTool === "Polygon" ? "Vertices · " + flow.state.pointCount
+                                          : "Points · " + flow.state.terrainPromptCount
                                     color: theme.modeTerrain
                                     font.family: theme.fontMono
                                     font.pixelSize: theme.textXs
@@ -525,11 +550,19 @@ ApplicationWindow {
                             }
                             ConsoleButton {
                                 objectName: "saveTerrainPolygon"
-                                text: "Save polygon"
+                                text: flow.state.terrainTool === "Polygon" ? "Save polygon" : "Finish"
                                 primary: true
                                 implicitHeight: 32
-                                enabled: flow.state.pointCount >= 3
+                                enabled: flow.state.canFinishTerrain
                                 onClicked: flow.finishTerrain()
+                            }
+                            ConsoleButton {
+                                objectName: "clearTerrainPrompt"
+                                text: "Clear"
+                                implicitHeight: 32
+                                visible: flow.state.terrainTool === "Click prompt"
+                                enabled: flow.state.terrainPromptCount > 0
+                                onClicked: flow.clearTerrainPrompt()
                             }
                             ConsoleButton {
                                 text: s.terrainCount > 0 ? ("Undo terrain (" + s.terrainCount + ")") : "Undo terrain"
@@ -564,7 +597,8 @@ ApplicationWindow {
                         wrapMode: Text.WordWrap
                         color: theme.inkSecondary
                         font.pixelSize: theme.textXs
-                        text: "Left click adds vertices (right click removes last). Save once ≥ 3 points, or select any saved terrain on the right to edit or delete."
+                        text: flow.state.terrainNote + (flow.state.terrainTool === "Polygon" && !flow.state.canUseTerrainSam
+                              ? " " + flow.state.terrainSamHint : "")
                     }
                 }
             }
@@ -815,6 +849,7 @@ ApplicationWindow {
 
                         UnitHud {
                             offline: s.offline
+                            canRecover: s.canRecover
                             anchors.left: parent.left
                             anchors.top: parent.top
                             anchors.bottom: parent.bottom
@@ -865,7 +900,9 @@ ApplicationWindow {
                         }
 
                         UncertaintyPanel {
-                            visible: window.liveUncertaintyOpen
+                            id: liveUnitsPanel
+                            visible: window.liveUnitsOpen
+                            enabled: visible && !s.pendingPlay
                             anchors.top: parent.top
                             anchors.bottom: parent.bottom
                             anchors.right: parent.right
@@ -875,6 +912,9 @@ ApplicationWindow {
                             viewData: ui.uncertainty
                             selectedUnit: s.console.unitId
                             onInspectRequested: unitId => ui.inspectUnit(unitId)
+                            onRecoverRequested: unitId => flow.open("recover", unitId)
+                            onRemoveRequested: (unitId, generation) => ui.removeUnit(unitId, generation)
+                            onRestoreRequested: (unitId, generation) => ui.restoreUnit(unitId, generation)
                         }
                     }
 
@@ -1225,15 +1265,35 @@ ApplicationWindow {
     TerrainDialogs {
         id: terrainDialogs
     }
-    Shortcut { sequences: [StandardKey.Undo]; enabled: !window.live && !window.modalOpen && !window.textInputActive; onActivated: ui.undo() }
+    Shortcut { sequences: [StandardKey.Undo]; enabled: !window.live && !s.registrationFinishing && !window.modalOpen && !window.textInputActive; onActivated: ui.undo() }
     Shortcut { sequence: "N"; enabled: s.editable && !window.terrainMode && !window.modalOpen && !window.textInputActive; onActivated: ui.newObject() }
     Shortcut { sequence: "F"; enabled: s.canFront && !window.terrainMode && !window.modalOpen && !window.textInputActive; onActivated: ui.setMode("Front") }
-    Shortcut { sequence: "S"; enabled: s.editable && s.ready && !window.terrainMode && !window.modalOpen && !window.textInputActive; onActivated: ui.finish() }
-    Shortcut { sequence: "Space"; enabled: s.ready && !window.table && !window.live && !window.terrainMode && !window.modalOpen && !window.textInputActive; onActivated: ui.start() }
+    Shortcut {
+        sequence: "S"
+        enabled: s.editable && s.ready && (!window.terrainMode || flow.state.terrainTool === "Click prompt")
+                 && !window.modalOpen && !window.textInputActive
+        onActivated: ui.finish()
+    }
+    Shortcut {
+        sequence: "Space"
+        enabled: s.ready && !s.registrationFinishing && !window.table && !window.live && (!window.terrainMode || flow.state.terrainTool === "Click prompt")
+                 && !window.modalOpen && !window.textInputActive
+        onActivated: ui.start()
+    }
     Shortcut { sequence: "Tab"; enabled: s.editable && !window.terrainMode && !window.modalOpen
                  && (!window.activeFocusItem || window.activeFocusItem === window.contentItem || window.activeFocusItem === surface); onActivated: ui.setMode(s.mode === "Assign" ? "Points" : "Assign") }
     Shortcut { sequence: "O"; enabled: !window.table && !window.modalOpen && !window.textInputActive; onActivated: ui.toggleAllOverlays() }
-    Shortcut { sequence: "Escape"; enabled: window.terrainMode && !window.modalOpen && !window.textInputActive; onActivated: flow.action("cancel") }
+    Shortcut {
+        sequence: "Escape"
+        enabled: (window.terrainMode || s.registrationFinishing) && !window.modalOpen && !window.textInputActive
+        onActivated: flow.action("cancel")
+    }
+    Shortcut {
+        sequences: ["Return", "Enter"]
+        enabled: window.terrainMode && flow.state.terrainTool === "Click prompt" && flow.state.canFinishTerrain
+                 && !window.modalOpen && !window.textInputActive
+        onActivated: flow.finishTerrain()
+    }
     Shortcut {
         sequence: "Escape"
         enabled: !window.table && !window.live && !window.terrainMode && !window.modalOpen && !window.textInputActive
@@ -1246,7 +1306,16 @@ ApplicationWindow {
     Shortcut { sequences: ["Left", "A"]; enabled: window.flowKind === "replay" && !window.modalOpen && !window.textInputActive; onActivated: flow.action("previous") }
     Shortcut { sequences: ["Right", "D"]; enabled: window.flowKind === "replay" && !window.modalOpen && !window.textInputActive; onActivated: flow.action("next") }
     Shortcut { sequences: [StandardKey.Undo]; enabled: window.recoveryQuadMode && !window.modalOpen && !window.textInputActive; onActivated: flow.undoRecoveryVertex() }
-    Shortcut { sequence: "Escape"; enabled: window.live && !window.modalOpen && !window.textInputActive; onActivated: flow.state.profileOpen ? flow.closeProfile() : ui.escapeLive() }
+    Shortcut {
+        sequence: "Escape"
+        enabled: window.live && !window.modalOpen && !window.textInputActive
+        onActivated: {
+            if (flow.state.profileOpen)
+                flow.closeProfile()
+            else if (!liveUnitsPanel.cancelConfirmation())
+                ui.escapeLive()
+        }
+    }
     Shortcut { sequences: ["Q", "Space"]; enabled: !s.offline && window.live && window.flowKind === "live" && !window.modalOpen && !window.textInputActive; onActivated: ui.clearSelection() }
     Shortcut { sequence: "Space"; enabled: window.offlineTimelineKeys; onActivated: ui.toggleOfflinePlayback() }
     Shortcut { sequence: "Left"; enabled: window.offlineTimelineKeys; onActivated: ui.stepOffline(-5.0) }

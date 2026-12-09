@@ -15,6 +15,8 @@ from .automatic_recovery import create_automatic_recovery
 from .calibration import Calibration
 from .recovery import Recovery
 from .registration import Registration
+from .terrain_prompt import TerrainPrompt
+from .contracts import CommandReceipt
 from .diagnostics import open_fault_log, close_fault_log, write_runtime_diagnostics
 from .task_worker import TaskWorker
 from .tray_worker import TrayWorker
@@ -66,7 +68,8 @@ class MatchSession:
                                  tracker=tracker, tracker_model=tracker_model, tracker_cache=tracker_cache,
                                  memory_gate_mode=memory_gate_mode, auto_recovery_overlap=self.auto_recovery_overlap,
                                  recovery_policy=self.automatic_recovery.policy, dormant_stop_propagation=dormant_stop_propagation,
-                                 dormant_snapshot=self.automatic_recovery.dormant_object_ids if dormant_stop_propagation else None)
+                                 dormant_snapshot=self.automatic_recovery.dormant_object_ids if dormant_stop_propagation else None,
+                                 excluded_snapshot=self._operator_excluded_objects)
         if self.worker.timing_dir is not None and (offline_sampling or static_unit_reuse_enabled
                                                     or tray_core_guard_enabled is not None or profile_stages):
             self.worker.run_manifest.update(tray_core_guard=self._tray_core_enabled(),
@@ -123,6 +126,8 @@ class MatchSession:
         self.prediction_raw_frame = None
         self.presented_frame = None
         self.registration = Registration(self, sample)
+        self.terrain_prompt = TerrainPrompt(self)
+        self.deferred_registration = None
         self.calibration = Calibration(self, sample)
         self.recovery = Recovery(self, sample)
         self.next_inference_time = 0.0
@@ -135,6 +140,14 @@ class MatchSession:
     @property
     def registration_locked(self):
         return self.data.reference_folder is not None
+
+    @property
+    def registration_finishing(self):
+        return self.deferred_registration is not None
+
+    def require_registration_idle(self):
+        if self.registration_finishing:
+            raise ValueError("Registration is finishing. Cancel the pending action to resume editing.")
 
     @property
     def inference_interval(self):
@@ -279,6 +292,15 @@ class MatchSession:
         else:
             self.trays.invalidate(targets)
             self.invalidate_static_units(targets)
+
+    def _operator_excluded_objects(self):
+        removed, awaiting = self.data.operator_exclusions()
+        return removed | awaiting
+
+    def merge_tray_attempts(self, request):
+        excluded = self._operator_excluded_objects()
+        self.trays.attempts.update({obj: row for obj, row in (request.get("tray_attempts") or {}).items()
+                                    if obj not in excluded})
 
     def _clear_geometry_ledgers(self):
         self.tray_core_guard.clear()
@@ -472,6 +494,19 @@ class MatchSession:
                 # Only this scheduling pass may dispatch against the accepted main observation.
                 self.automatic_recovery.main_ready = False
 
+    def defer_registration(self, action, *, start=False):
+        if not self.worker.busy or self.worker.request["kind"] != "terrain_segment":
+            return None
+        self.terrain_prompt.clear()
+        if self.deferred_registration is None or start:
+            self.deferred_registration = action
+        self.note = "Finishing terrain inference before completing registration."
+        return CommandReceipt("pending", self.note)
+
+    def cancel_terrain_registration(self):
+        self.deferred_registration = None
+        self.terrain_prompt.clear()
+
     def _schedule(self, now):
         registration, calibration = self.registration, self.calibration
         now = perf_counter() if now is None else now
@@ -513,6 +548,8 @@ class MatchSession:
                                                             source_metadata=self.data.current.prediction_metadata),
                                prediction=self.data.current.prediction, generation=self.generation, raw_frame=self.prediction_raw_frame,
                                tray_ids=targets, tray_versions={obj: self.tray_versions[obj] for obj in targets})
+        elif (terrain := self.terrain_prompt.take_request()) is not None:
+            self.worker.submit("terrain_segment", **terrain)
         elif self.pending_play and not self.worker.tracker_initialized and not self.model_failed:
             self.worker.submit("start_tracker", frame=self.data.current.prediction_frame, metadata=self.data.current.prediction_metadata,
                                prediction=self.data.current.prediction, generation=self.generation, raw_frame=self.prediction_raw_frame,
@@ -597,7 +634,7 @@ class MatchSession:
                                          geometry_gap=True)
             self.note = f"Tray/facing update failed; mask tracking continues: {error}"
             return
-        if not self.trays.accept(request, valid=valid):
+        if not self.trays.accept(request, valid=valid, excluded=self._operator_excluded_objects()):
             self._retire_static_geometry(request)
             return
         if direct:
@@ -628,7 +665,7 @@ class MatchSession:
                     )
                 except Exception as guard_error:
                     print(f"Tray core reference skipped: {guard_error}", file=sys.stderr, flush=True)
-        self.worker.commit_facing(request)
+        self.worker.commit_facing(request, self._visible_geometry_ids())
         consumed = self.data.record_history(source=self.source.metadata(),
                                             observation=(prediction, request["frame"], metadata), tracking=request["tracking"])
         if ledger is not None and consumed:
@@ -723,8 +760,25 @@ class MatchSession:
         now = perf_counter() if now is None else now
         self._poll_direct_trays()
         completed = self.worker.poll()
+        if completed is not None and completed[0]["kind"] == "terrain_segment":
+            self.terrain_prompt.accept(*completed)
+            action, self.deferred_registration = self.deferred_registration, None
+            if action is not None:
+                receipt = action(now)
+                if receipt.status == "rejected":
+                    self.note = receipt.reason
+            completed = None
         if completed is not None:
             request, prediction, error = completed
+            reproject = request.pop("_cutie_reproject", None)
+            if reproject is not None and prediction is not None and request["generation"] == self.generation:
+                excluded = self.worker.excluded_snapshot()
+                if excluded - request["excluded_object_ids"]:
+                    try:
+                        prediction["masks"] = reproject(excluded)
+                    except Exception as failure:
+                        prediction, error = None, failure
+            del reproject
             diag_error = error or request.get("automatic_error") or request.get("candidate_error")
             if diag_error is not None or request.get("runtime_diagnostics") is not None:
                 write_runtime_diagnostics(self, "task_error" if diag_error is not None else request["kind"],
@@ -760,6 +814,7 @@ class MatchSession:
                     self.trays.invalidate()
                     self.data.finish_motion("model_error", self.source.metadata())
                     self.model_failed = True
+                    self.terrain_prompt.clear()
                     if self.recovery is not None:
                         self.recovery.cancel(force=True)
                     self.note = f"Model/tracking error: {error}. R resets the session."
@@ -784,8 +839,8 @@ class MatchSession:
                                       if episode.dormant} if self.experimental_recovery else ()))
                     if accepted:
                         if request["kind"] != "propagate":
-                            self.worker.commit_facing(request)
-                            self.trays.attempts.update(request.get("tray_attempts") or {})
+                            self.worker.commit_facing(request, self._visible_geometry_ids())
+                            self.merge_tray_attempts(request)
                         self.prediction_raw_frame = request.get("raw_frame")
                         if propagation:
                             if recovery_target is not None and recovery_target.status == "tracking":
@@ -855,6 +910,7 @@ class MatchSession:
         self.playing = False
 
     def reset(self):
+        self.cancel_terrain_registration()
         self._clear_geometry_ledgers()
         self.trays.invalidate()
         self.pending_trays.clear()
@@ -903,6 +959,7 @@ class MatchSession:
                 self.automatic_recovery.sync_manifests()
             return
         self.closed = True
+        self.cancel_terrain_registration()
         self._clear_geometry_ledgers()
         try:
             try:

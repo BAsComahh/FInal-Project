@@ -185,7 +185,15 @@ class ExperimentalRecovery(AutomaticRecovery):
         self._phase(uid, None, None)
 
     def _failed(self):
-        return {uid for uid, state in self._session.data.tracking.items() if state.active and state.status == "failed"}
+        return {uid for uid, state in self._session.data.tracking.items()
+                if state.active and state.status == "failed" and not state.manual_recovery_required}
+
+    def retire_unit(self, uid):
+        if self.batch is not None:
+            self.batch["unit_decisions"][uid] = "removed"
+        self._b08_failure_times.pop(uid, None)
+        if uid in self.episodes:
+            self._end(uid, "deactivated")
 
     def _retire_batch(self, reason):
         batch = self.batch
@@ -204,8 +212,12 @@ class ExperimentalRecovery(AutomaticRecovery):
         failed = self._failed()
         for uid in self._b08_failure_times.keys() - failed:
             del self._b08_failure_times[uid]
-        if self.batch and failed != {target["unit_id"] for target in self.batch["targets"]}:
-            self._retire_batch("missing_set_changed")
+        if self.batch:
+            batch = self.batch
+            targets = {target["unit_id"] for target in batch["targets"]
+                       if not target["manual_only"] and batch["unit_decisions"].get(target["unit_id"]) != "removed"}
+            if failed != targets:
+                self._retire_batch("missing_set_changed")
         for uid in self.episodes.keys() - failed:
             state = self._session.data.tracking.get(uid)
             self._end(uid, recovered_reason if state and state.active else "deactivated")

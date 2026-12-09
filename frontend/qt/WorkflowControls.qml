@@ -114,6 +114,7 @@ ColumnLayout {
                     }
                     ConsoleButton {
                         text: "Recover units"
+                        visible: controls.uiState.canRecover
                         implicitHeight: 32
                         variant: "subtle"
                         onClicked: flow.open("recover")
@@ -205,7 +206,7 @@ ColumnLayout {
                     RowLayout {
                         visible: controls.kind === "replay"
                         // The navigation buttons follow this slot, not the step's text width.
-                        width: controls.width < 920 ? parent.width : 340
+                        width: controls.width < 920 ? Math.max(0, barContent.width - detailsToggle.implicitWidth - 8) : 340
                         height: 32
                         spacing: 8
 

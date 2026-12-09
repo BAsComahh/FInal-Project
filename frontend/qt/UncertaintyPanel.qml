@@ -4,194 +4,243 @@ import QtQuick.Layouts
 
 Rectangle {
     id: panel
+    objectName: "liveUnitsPanel"
     required property var viewData
     required property string selectedUnit
     signal inspectRequested(string unitId)
+    signal recoverRequested(string unitId)
+    signal removeRequested(string unitId, int generation)
+    signal restoreRequested(string unitId, int generation)
     readonly property Theme theme: Theme {}
+    readonly property int generation: viewData.generation
+    property string confirmingUnit: ""
+    property int confirmingGeneration: -1
+    property bool removedOpen: false
+
+    function cancelConfirmation() {
+        if (confirmingUnit === "")
+            return false
+        confirmingUnit = ""
+        confirmingGeneration = -1
+        return true
+    }
+
+    onVisibleChanged: if (!visible) cancelConfirmation()
+    onViewDataChanged: {
+        if (confirmingUnit !== "" && !viewData.rowsA.concat(viewData.rowsB).some(row => row.unitId === confirmingUnit))
+            cancelConfirmation()
+    }
+    onGenerationChanged: {
+        cancelConfirmation()
+        removedOpen = false
+    }
 
     radius: theme.radiusLg
     color: theme.bgSurface
     border.color: theme.border
 
+    component Card: Rectangle {
+        id: card
+        required property var row
+        readonly property bool removed: row.severity === "removed"
+        readonly property bool danger: row.severity === "danger"
+        readonly property bool warning: row.severity === "warning"
+        readonly property bool selected: !removed && panel.selectedUnit === row.unitId
+        readonly property bool confirming: panel.confirmingGeneration === panel.generation
+                                           && panel.confirmingUnit === row.unitId
+        readonly property color sideColor: row.side === "B" ? panel.theme.sideB : panel.theme.sideA
+        width: parent.width
+        height: contents.implicitHeight + 14
+        radius: panel.theme.radiusMd
+        color: danger ? panel.theme.dangerSoft : warning ? panel.theme.warningSoft
+                      : selected ? panel.theme.accentSoft : panel.theme.bgSubtle
+        border.color: danger ? panel.theme.dangerBorder : warning ? panel.theme.warningBorder
+                             : selected ? panel.theme.accentBorder : panel.theme.border
+        clip: true
+
+        Rectangle {
+            x: 1
+            y: 5
+            width: 3
+            height: parent.height - 10
+            radius: 1.5
+            color: card.removed ? panel.theme.borderStrong : card.sideColor
+        }
+
+        ColumnLayout {
+            id: contents
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.leftMargin: 11
+            anchors.rightMargin: 8
+            anchors.topMargin: 7
+            spacing: 4
+
+            AbstractButton {
+                objectName: "inspect_" + card.row.unitId
+                Layout.fillWidth: true
+                enabled: !card.removed
+                focusPolicy: Qt.TabFocus
+                implicitHeight: label.implicitHeight
+                Accessible.name: card.row.unitId + " " + card.row.name
+                onClicked: panel.inspectRequested(card.row.unitId)
+                contentItem: Column {
+                    id: label
+                    spacing: 2
+                    Text {
+                        width: parent.width
+                        text: card.row.unitId + "  " + card.row.name
+                        elide: Text.ElideRight
+                        color: card.removed ? panel.theme.inkMuted : panel.theme.ink
+                        font.pixelSize: panel.theme.textSm
+                        font.weight: Font.DemiBold
+                    }
+                    Text {
+                        visible: !card.removed
+                        width: parent.width
+                        text: card.row.statusText
+                        wrapMode: Text.Wrap
+                        color: card.danger ? panel.theme.modeRecovery : card.warning ? panel.theme.warning : panel.theme.inkSecondary
+                        font.pixelSize: panel.theme.textXs
+                    }
+                }
+                ToolTip.visible: hovered && card.row.details.length > 0
+                ToolTip.text: card.row.details
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 5
+
+                ConsoleButton {
+                    objectName: "recover_" + card.row.unitId
+                    visible: card.row.canRecover && !card.confirming
+                    text: "Recover"
+                    variant: "subtle"
+                    implicitHeight: 24
+                    leftPadding: 8
+                    rightPadding: 8
+                    focusPolicy: Qt.TabFocus
+                    onClicked: panel.recoverRequested(card.row.unitId)
+                }
+                Item { Layout.fillWidth: true }
+                ConsoleButton {
+                    objectName: "cancelRemove_" + card.row.unitId
+                    visible: !card.removed && card.confirming
+                    text: "Cancel"
+                    variant: "subtle"
+                    implicitHeight: 24
+                    leftPadding: 8
+                    rightPadding: 8
+                    focusPolicy: Qt.TabFocus
+                    onClicked: panel.cancelConfirmation()
+                }
+                ConsoleButton {
+                    objectName: (card.removed ? "restore_" : card.confirming ? "confirmRemove_" : "remove_") + card.row.unitId
+                    text: card.removed ? "Restore" : card.confirming ? "Confirm" : "Remove"
+                    variant: card.confirming ? "danger" : card.removed ? "subtle" : "ghost"
+                    implicitHeight: 24
+                    leftPadding: 8
+                    rightPadding: 8
+                    focusPolicy: Qt.TabFocus
+                    onClicked: {
+                        if (card.removed) {
+                            panel.restoreRequested(card.row.unitId, panel.generation)
+                        } else if (card.confirming) {
+                            const generation = panel.confirmingGeneration
+                            panel.cancelConfirmation()
+                            panel.removeRequested(card.row.unitId, generation)
+                        } else {
+                            panel.confirmingGeneration = panel.generation
+                            panel.confirmingUnit = card.row.unitId
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 14
-        spacing: 10
+        anchors.margins: 12
+        spacing: 8
 
         RowLayout {
             Layout.fillWidth: true
-            spacing: 8
-            Rectangle {
-                width: 8; height: 8; radius: 4
-                color: panel.theme.modeReplayDot
-            }
             Text {
-                text: "Needs attention"
+                text: "Live Units"
                 color: panel.theme.ink
                 font.family: panel.theme.fontDisplay
                 font.pixelSize: panel.theme.textLg
                 font.weight: Font.DemiBold
                 Layout.fillWidth: true
             }
-            Rectangle {
-                implicitWidth: countTxt.implicitWidth + 12
-                implicitHeight: 22
-                radius: height / 2
-                color: panel.theme.warningSoft
-                border.color: panel.theme.warningBorder
-                Text {
-                    id: countTxt
-                    anchors.centerIn: parent
-                    text: String(panel.viewData.count)
-                    color: panel.theme.warning
-                    font.family: panel.theme.fontMono
-                    font.pixelSize: panel.theme.textXs
-                    font.weight: Font.DemiBold
-                }
+            Text {
+                text: String(panel.viewData.totalCount)
+                color: panel.theme.inkSecondary
+                font.family: panel.theme.fontMono
+                font.pixelSize: panel.theme.textXs
             }
         }
 
-        Text {
-            text: (panel.viewData.showFacing ? "Mask / Facing" : "Mask") + " · Select a unit to inspect on board."
-            color: panel.theme.inkMuted
-            font.pixelSize: panel.theme.textXs
-            wrapMode: Text.WordWrap
-            Layout.fillWidth: true
-        }
-
-        RowLayout {
+        ScrollView {
+            id: rosterScroll
+            objectName: "liveUnitsScroll"
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: 10
+            clip: true
+            contentWidth: availableWidth
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
-            Repeater {
-                model: ["A", "B"]
-                ColumnLayout {
-                    id: sideColumn
-                    required property string modelData
-                    readonly property string side: modelData
-                    readonly property bool isA: side === "A"
-                    readonly property color sideColor: isA ? panel.theme.sideA : panel.theme.sideB
-                    readonly property color sideSoft: isA ? panel.theme.sideASoft : panel.theme.sideBSoft
-                    readonly property var sideRows: isA ? panel.viewData.rowsA : panel.viewData.rowsB
+            Column {
+                width: rosterScroll.availableWidth - 7
+                spacing: 6
 
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    Layout.preferredWidth: 1
-                    Layout.minimumWidth: 0
-                    spacing: 8
-
-                    RowLayout {
-                        spacing: 6
-                        Rectangle {
-                            width: 22; height: 22; radius: panel.theme.radiusSm
-                            color: sideColumn.sideColor
-                            Text {
-                                anchors.centerIn: parent
-                                text: sideColumn.side
-                                color: "#ffffff"
-                                font.pixelSize: panel.theme.textXs
-                                font.weight: Font.DemiBold
-                            }
-                        }
+                Repeater {
+                    model: ["A", "B"]
+                    Column {
+                        id: group
+                        required property string modelData
+                        readonly property var rows: modelData === "A" ? panel.viewData.rowsA : panel.viewData.rowsB
+                        width: parent.width
+                        visible: rows.length > 0
+                        spacing: 5
                         Text {
-                            text: "List " + sideColumn.side
-                            color: panel.theme.inkSecondary
+                            text: "List " + group.modelData
+                            color: group.modelData === "A" ? panel.theme.sideA : panel.theme.sideB
                             font.pixelSize: panel.theme.textSm
                             font.weight: Font.DemiBold
                         }
-                    }
-
-                    ScrollView {
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        Layout.minimumWidth: 0
-                        clip: true
-                        contentWidth: availableWidth
-                        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-
-                        Column {
-                            width: parent.width
-                            spacing: 7
-
-                            Repeater {
-                                model: sideColumn.sideRows
-                                Button {
-                                    id: unitButton
-                                    required property var modelData
-                                    objectName: "inspect_" + modelData.unitId
-                                    width: parent.width
-                                    implicitHeight: entry.implicitHeight + 18
-                                    onClicked: panel.inspectRequested(modelData.unitId)
-                                    ToolTip.visible: hovered
-                                    ToolTip.text: modelData.name
-
-                                    background: Rectangle {
-                                        radius: panel.theme.radiusMd
-                                        color: panel.selectedUnit === unitButton.modelData.unitId
-                                               ? sideColumn.sideSoft
-                                               : unitButton.hovered ? panel.theme.bgElevated : panel.theme.bgSubtle
-                                        border.color: panel.selectedUnit === unitButton.modelData.unitId
-                                                      ? sideColumn.sideColor
-                                                      : unitButton.hovered ? panel.theme.borderStrong : panel.theme.border
-                                        clip: true
-                                        Rectangle {
-                                            width: 3
-                                            height: parent.height
-                                            anchors.left: parent.left
-                                            color: sideColumn.sideColor
-                                        }
-                                    }
-
-                                    contentItem: Column {
-                                        id: entry
-                                        leftPadding: 6
-                                        spacing: 3
-                                        Text {
-                                            text: unitButton.modelData.unitId
-                                            color: panel.theme.ink
-                                            font.pixelSize: panel.theme.textSm
-                                            font.weight: Font.DemiBold
-                                        }
-                                        Text {
-                                            width: parent.width - 6
-                                            visible: (unitButton.modelData.name || "").length > 0
-                                            text: unitButton.modelData.name || ""
-                                            color: panel.theme.inkMuted
-                                            font.pixelSize: panel.theme.textXs
-                                            elide: Text.ElideRight
-                                        }
-                                        Text {
-                                            width: parent.width - 6
-                                            text: unitButton.modelData.details
-                                            color: panel.theme.warning
-                                            font.pixelSize: panel.theme.textXs
-                                            wrapMode: Text.WordWrap
-                                        }
-                                    }
-                                }
-                            }
-
-                            Text {
-                                width: parent.width
-                                visible: sideColumn.sideRows.length === 0
-                                text: "No issues"
-                                color: panel.theme.inkMuted
-                                font.pixelSize: panel.theme.textXs
+                        Repeater {
+                            model: group.rows
+                            delegate: Card {
+                                required property var modelData
+                                row: modelData
                             }
                         }
                     }
                 }
-            }
-        }
 
-        ConsoleButton {
-            visible: typeof flow !== "undefined"
-            text: "Open recovery"
-            variant: "subtle"
-            implicitHeight: 30
-            Layout.fillWidth: true
-            onClicked: flow.open("recover")
+                ConsoleButton {
+                    objectName: "removedUnitsToggle"
+                    visible: panel.viewData.removedCount > 0
+                    width: parent.width
+                    text: (panel.removedOpen ? "▾  " : "▸  ") + "Removed (" + panel.viewData.removedCount + ")"
+                    variant: "subtle"
+                    implicitHeight: 28
+                    focusPolicy: Qt.TabFocus
+                    onClicked: panel.removedOpen = !panel.removedOpen
+                }
+
+                Repeater {
+                    model: panel.removedOpen ? panel.viewData.removedRows : []
+                    delegate: Card {
+                        required property var modelData
+                        row: modelData
+                    }
+                }
+            }
         }
     }
 }

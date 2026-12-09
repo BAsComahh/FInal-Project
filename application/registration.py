@@ -56,6 +56,7 @@ class Registration:
             raise ValueError("Reset the match before loading a registration")
         if source_proof is not None and not session.offline_sampling:
             raise ValueError("Registration decoder tolerance is available only during an offline batch")
+        session.cancel_terrain_registration()
         draft = read_archive(path, session.source.path, source_proof=source_proof)
         try:
             if session.output_dir.resolve().is_relative_to(draft["root"]):
@@ -87,6 +88,7 @@ class Registration:
         self.next_click_id = max((row["click_id"] for row in self.clicks), default=-1) + 1
 
     def can_edit_points(self):
+        self._session.require_registration_idle()
         if self._session.closed:
             self._session.note = "Match is closed."
             return False
@@ -115,6 +117,7 @@ class Registration:
         return CommandReceipt("accepted")
 
     def can_import_list(self):
+        self._session.require_registration_idle()
         if self._session.closed or self._data.board.homography is None or self.registration_locked:
             self._session.note = ("Confirm the table corners and dimensions before importing army lists."
                          if self._data.board.homography is None else "Registration is complete. R starts a new registration.")
@@ -377,6 +380,7 @@ class Registration:
             self._session.pending_trays.update(obj for obj, version in (request.get("tray_versions") or {}).items()
                 if self._session.tray_versions.get(obj) == version and obj not in self.unconfirmed)
         self._session.generation += 1
+        self._session.terrain_prompt.clear()
         self.pending_clicks.clear()
         self.pending_update = {"frame": self._data.current.frame.copy(), "metadata": self._session.frame_metadata(),
                                 "clicks": [dict(click) for click in self.clicks]}
@@ -411,6 +415,9 @@ class Registration:
         if self._data.reference_folder is not None:
             self._session.note = f"Registration already saved: {self._data.reference_folder}"
             return CommandReceipt("accepted", value=self._data.reference_folder)
+        deferred = self._session.defer_registration(lambda now: self.finish_registration(overlay))
+        if deferred is not None:
+            return deferred
         if self._session.worker.busy or self.pending_clicks or self._session.pending_trays or self.updating_points or self._session.needs_reset or self._session.needs_load or self._session.needs_prepare:
             raise ValueError("Wait for the point prompts to finish before completing registration")
         if self._session.model_failed:
@@ -449,6 +456,7 @@ class Registration:
         folder = save_registration(self._data.current.prediction_frame, overlay, references, metadata,
                                    self._session.output_dir, roster=self._data.units)
         self._data.reference_folder = folder
+        self._session.terrain_prompt.clear()
         if self._manual_masks:
             self._session.worker.tracker_initialized = False
         self._session.capture_facing_references()
@@ -459,6 +467,12 @@ class Registration:
         print(f"Saved: {folder.resolve()}", flush=True)
         self._session.note = f"Registration complete; final references saved. Space plays. {folder}"
         return CommandReceipt("accepted", value=folder)
+
+    @command
+    def cancel_finish(self):
+        if self._session.registration_finishing:
+            self._session.cancel_terrain_registration()
+            self._session.note = "Pending registration action cancelled. Registration is editable."
 
     def reset(self):
         self.pending_clicks.clear()

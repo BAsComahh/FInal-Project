@@ -1,5 +1,5 @@
 """One match, independent of rendering and native event loops."""
-from dataclasses import fields
+from dataclasses import fields, replace
 from pathlib import Path
 from time import perf_counter
 
@@ -37,7 +37,7 @@ class MatchApplication:
         self.recovery = self._session.recovery
         self.replay = Replay(self._session)
         self.geometry = GeometryQueries(self._session)
-        self.scene_editing = SceneEditing(self._session, self.geometry)
+        self.scene = self.scene_editing = SceneEditing(self._session, self.geometry, self.replay)
         self._snapshot = self._snapshot_key = None
         self._snapshot_catalog_owner = self._snapshot_catalog = None
         self._revision = 0
@@ -84,8 +84,11 @@ class MatchApplication:
             raise ValueError("Wait for models and registration preparation before starting playback")
         if session.source.frame_index >= session.end_index:
             raise ValueError("End of video interval. R restarts.")
+        deferred = session.defer_registration(lambda drain_time: self.start(overlay, now=drain_time), start=True)
+        if deferred is not None:
+            return deferred
         receipt = self.registration.finish_registration(overlay)
-        if receipt.status == "rejected":
+        if receipt.status != "accepted":
             return receipt
         session.playback_started = True
         if not session.worker.tracker_initialized:
@@ -106,13 +109,16 @@ class MatchApplication:
         reference_folder = data.reference_folder
         model_loaded = worker.predictor.model is not None
         tray_status = session.tray_status()
+        terrain = session.terrain_prompt.state
+        can_use_sam = session.terrain_prompt.can_use_sam
         key = (data.current.view_revision, session.generation, session.source.frame_index, stage, self.replay.active,
                session.playing, session.pending_play, session.closed, session.startup_ready, session.model_failed,
                reference_folder, model_loaded, tray_status, worker.tracker_initialized,
                session.load_progress, session.note, session.history_warning,
                self.registration.next_click_id, len(self.registration.clicks),
                tuple(sorted(self.registration.unconfirmed)), recovery.active, recovery.busy,
-               recovery.candidate_generation, recovery.preview_revision, recovery.note, tuple(recovery.labels()))
+               recovery.candidate_generation, recovery.preview_revision, recovery.note, tuple(recovery.labels()),
+               terrain.prompt_revision, terrain.result_revision, can_use_sam, session.registration_finishing)
         if key == self._snapshot_key:
             return self._snapshot
         self._revision += 1
@@ -140,7 +146,9 @@ class MatchApplication:
             worker.facing.error if worker.facing is not None else None, freeze(session.load_progress),
             session.inference_fps, session.history_warning, tray_status, session.note, freeze(self.registration.clicks),
             recovery.snapshot(),
-            registration_unconfirmed=freeze(sorted(self.registration.unconfirmed & data.units.bindings.keys())))
+            registration_unconfirmed=freeze(sorted(self.registration.unconfirmed & data.units.bindings.keys())),
+            terrain_prompt=replace(terrain, can_use_sam=can_use_sam),
+            registration_finishing=session.registration_finishing)
         self._snapshot_key = key
         return self._snapshot
 

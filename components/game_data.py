@@ -14,7 +14,7 @@ from components.replay_frames import replay_frame_score
 from components.motion_history import MotionRecorder, SOURCE_COORDINATE_BASIS
 from components.registration.units import UnitRoster
 from components.registration.rule_state import RuleState
-from components.tracking.status import UnitTracking, update_tracking
+from components.tracking.status import UnitTracking, update_tracking, withhold_objects
 
 
 def _history_source(metadata):
@@ -43,6 +43,7 @@ class CurrentData:
     view_revision: int = 0
     geometry_frame: object = None
     geometry_revision: int = 0
+    overlay_epoch: int = 0
 
 
 @dataclass
@@ -60,6 +61,24 @@ class GameData:
     motion_recorder: MotionRecorder | None = field(default=None, repr=False)
     _history_sequence: int = 0
     _history_latest_time: float = 0.0
+
+    def unit_profile(self, unit_id):
+        unit = self.units.units[unit_id]
+        return {**self.units.types[unit["type_id"]].get("attributes", {}), **unit["attributes"]}
+
+    def operator_exclusions(self):
+        """Return the object IDs inactive (removed/routed) or awaiting a fresh manual mask."""
+        removed, awaiting = set(), set()
+        if self.units is not None:
+            for obj, uid in self.units.bindings.items():
+                state = self.tracking.get(uid)
+                profile = self.unit_profile(uid)
+                if (profile.get("removed") is True or profile.get("routed") is True
+                        or (state is not None and not state.active)):
+                    removed.add(obj)
+                elif state is not None and state.manual_recovery_required:
+                    awaiting.add(obj)
+        return removed, awaiting
 
     def _source_geometry(self, prediction):
         if self.board.source_to_plane is None:
@@ -100,11 +119,14 @@ class GameData:
             prediction = {**prediction, "geometry_metadata": deepcopy(metadata)}
             self.current.geometry_frame = frame
             self.current.geometry_revision += 1
-        unavailable = set(prediction.get("unavailable_ids", ())) | set(prediction.get("inactive_ids", ()))
-        for key in ("trays", "facing_results", "tray_errors"):
-            if key in prediction and unavailable:
-                prediction[key] = {obj: row for obj, row in prediction[key].items() if obj not in unavailable}
-        for obj in unavailable:
+        inactive, unavailable = prediction.get("inactive_ids", ()), prediction.get("unavailable_ids", ())
+        if disappearance_seconds is None:
+            removed, awaiting = self.operator_exclusions()
+            inactive = sorted(set(inactive) | removed)
+            unavailable = sorted((set(unavailable) | awaiting) - set(inactive))
+        if (pending or disappearance_seconds is None) and (inactive or unavailable):
+            prediction = withhold_objects(prediction, inactive, unavailable)
+        for obj in set(inactive) | set(unavailable):
             self.rules.fronts.pop(obj, None)
         self.current.prediction = prediction
         self.current.prediction_frame = frame
@@ -117,23 +139,19 @@ class GameData:
 
     def accept_geometry(self, prediction, frame, metadata):
         """Attach one frame-aligned batch without rewinding the latest masks."""
+        removed, awaiting = self.operator_exclusions()
+        inactive = set(prediction.get("inactive_ids", ())) | removed
+        unavailable = (set(prediction.get("unavailable_ids", ())) | awaiting) - inactive
+        prediction = withhold_objects(prediction, sorted(inactive), sorted(unavailable))
         prediction = self._source_geometry(prediction)
-        trays = {}
-        excluded = set(prediction.get("unavailable_ids", ())) | set(prediction.get("inactive_ids", ()))
         for obj, tray in prediction.get("trays", {}).items():
-            if obj in excluded:
-                continue
-            trays[obj] = tray
             state = self.tracking.get(self.units.bindings.get(obj))
             if state is not None and tray.get("observation_kind") != "static_reuse":
                 state.last_accepted_position = dict(corners_mm=deepcopy(tray["corners_plane"]),
                     corners_source=tray.get("corners_source"), center_source=tray.get("center_source"),
                     frame_index=metadata["frame_index"], timestamp_seconds=metadata["timestamp_seconds"],
                     calibration_version=metadata.get("calibration_version"))
-        prediction = {**prediction, "trays": trays, "geometry_metadata": deepcopy(metadata), "geometry_pending": False}
-        for key in ("facing_results", "tray_errors"):
-            if key in prediction and excluded:
-                prediction[key] = {obj: row for obj, row in prediction[key].items() if obj not in excluded}
+        prediction = {**prediction, "geometry_metadata": deepcopy(metadata), "geometry_pending": False}
         self.rules.observe(prediction, metadata["frame_index"], source_to_plane=self.board.source_to_plane,
                            calibration_version=metadata.get("calibration_version"), bindings=self.units.bindings)
         current = self.current
@@ -206,9 +224,9 @@ class GameData:
             raise ValueError("Recovery target is no longer registered")
         unit_id = self.units.bindings[object_id]
         state = self.tracking.get(unit_id)
-        unit = self.units.units[unit_id]
-        profile = {**self.units.types[unit["type_id"]].get("attributes", {}), **unit["attributes"]}
+        profile = self.unit_profile(unit_id)
         if (state is None or not state.active or profile.get("removed") is True or profile.get("routed") is True
+                or (state.manual_recovery_required and method != "manual")
                 or metadata.get("calibration_version") != self.board.calibration_version):
             raise ValueError("Recovery target or calibration is no longer current")
         if (self.current.prediction_metadata is not None
@@ -217,15 +235,21 @@ class GameData:
         masks = dict(zip(prediction["object_ids"], prediction["masks"]))
         if object_id not in masks or not masks[object_id].any():
             raise ValueError("Confirmed recovery has no current mask")
+        manual_required = state.manual_recovery_required
         state.status, state.visibility, state.disappeared_time = "tracking", True, None
         state.recovery_update_error = None
+        state.manual_recovery_required = False
         state.usable_streak = 0
         state.recovery_phase = state.recovery_note = None
         state.frame_index = -1  # Same-frame/EOF recovery must refresh this ID too.
         self.rules.fronts.pop(object_id, None)
-        self.accept_observation(prediction, frame, metadata, disappearance_seconds=disappearance_seconds)
-        self.record_history(kind=f"{method}_recovery", source=source,
-                            recovery={"unit_id": unit_id, "object_id": object_id, "method": method})
+        try:
+            self.accept_observation(prediction, frame, metadata, disappearance_seconds=disappearance_seconds)
+            self.record_history(kind=f"{method}_recovery", source=source,
+                                recovery={"unit_id": unit_id, "object_id": object_id, "method": method})
+        except Exception:
+            state.manual_recovery_required = manual_required
+            raise
 
     def fail_recovery(self, object_id, source, *, method="manual", error=None):
         """A consumed but unsuccessful update invalidates only its target."""
@@ -241,13 +265,8 @@ class GameData:
         self.rules.fronts.pop(object_id, None)
         if self.current.prediction is not None:
             prediction = self.current.prediction
-            masks = prediction["masks"].copy()
-            if object_id in prediction["object_ids"]:
-                masks[prediction["object_ids"].index(object_id)] = False
-            self.current.prediction = {**prediction, "masks": masks,
-                "unavailable_ids": sorted(set(prediction.get("unavailable_ids", [])) | {object_id}),
-                **{key: {obj: row for obj, row in prediction[key].items() if obj != object_id}
-                   for key in ("trays", "tray_errors", "facing_results") if key in prediction}}
+            unavailable = sorted(set(prediction.get("unavailable_ids", ())) | {object_id})
+            self.current.prediction = withhold_objects(prediction, prediction.get("inactive_ids", ()), unavailable)
         self.record_history(kind=f"{method}_recovery_failed", source=source,
                             recovery={"unit_id": unit_id, "object_id": object_id, "method": method})
 
@@ -264,7 +283,7 @@ class GameData:
         unavailable = set(prediction.get("unavailable_ids", [])) | set(prediction.get("inactive_ids", []))
         for object_id, unit_id in self.units.bindings.items():
             unit = self.units.units[unit_id]
-            profile = {**self.units.types[unit["type_id"]].get("attributes", {}), **unit["attributes"]}
+            profile = self.unit_profile(unit_id)
             tray = prediction.get("trays", {}).get(object_id) if object_id not in unavailable else None
             state = (self.tracking if tracking is None else tracking).get(unit_id)
             units[unit_id] = {
@@ -279,6 +298,7 @@ class GameData:
                 "recovery_phase": state.recovery_phase if state else None,
                 "recovery_note": state.recovery_note if state else None,
                 "recovery_update_error": state.recovery_update_error if state else None,
+                **({"manual_recovery_required": True} if state and state.manual_recovery_required else {}),
                 "active": state.active if state else not (profile.get("routed") or profile.get("removed")),
                 "state": {"engaged": deepcopy(profile.get("engaged")),
                           "wavering": deepcopy(profile.get("wavering")),

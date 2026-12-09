@@ -2,7 +2,7 @@
 import cv2
 import numpy as np
 
-from frontend.presentation import unit_uncertainties
+from frontend.presentation import unit_removed
 from components.homography import transform_points
 
 
@@ -209,10 +209,11 @@ class LiveSelection:
             if self.unit_id is not None or self.tool != "select":
                 self.clear()
             self._generation = state.source_ref.generation
-        if self.unit_id is not None and self.unit_id not in state.units.units:
+        if self.unit_id is not None and (self.unit_id not in state.units.units or unit_removed(state, self.unit_id)):
             self.clear()
-        if self.target_id is not None and self.target_id not in state.units.units:
+        if self.target_id is not None and (self.target_id not in state.units.units or unit_removed(state, self.target_id)):
             self.target_id = None
+            self.note = ""
             self.match.geometry.clear()
         elif (self.tool == "distance" and self.target_id is not None and self.note
               and not self.unavailable(state, self.unit_id) and not self.unavailable(state, self.target_id)):
@@ -276,7 +277,7 @@ class LiveSelection:
         self.match.geometry.clear()
 
     def inspect(self, unit_id, state):
-        if state.stage != "playback" or unit_id not in state.units.units:
+        if state.stage != "playback" or unit_id not in state.units.units or unit_removed(state, unit_id):
             return
         self.unit_id, self.target_id = unit_id, None
         self.tool, self.note = "select", ""
@@ -285,22 +286,6 @@ class LiveSelection:
         self.anchor = tuple(center) if center is not None else (0.5, 0.5)
         self.card_anchor = self._place_card(state, obj, self.anchor)
         self.match.geometry.clear()
-
-    def uncertainty(self, state):
-        rows = {"A": [], "B": []}
-        if state.stage == "playback":
-            for obj, unit_id in state.units.bindings.items():
-                issues = unit_uncertainties(state, obj)
-                if not issues:
-                    continue
-                unit = state.units.units[unit_id]
-                catalog = state.units.types[unit["type_id"]]
-                rows[catalog.get("list_id", "A")].append(dict(
-                    unitId=unit_id,
-                    name=catalog.get("classification") or catalog.get("unit_name") or catalog.get("name") or unit["type_id"],
-                    details="\n".join(f"{kind.title()}: {status}" for kind, status in issues.items())))
-        return dict(rowsA=rows["A"], rowsB=rows["B"], count=len(rows["A"]) + len(rows["B"]),
-                    showFacing=state.rules.track_facing)
 
     def set_tool(self, tool, state):
         if state.stage != "playback" or tool not in ("distance", "los", "move"):

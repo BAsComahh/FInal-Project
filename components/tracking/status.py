@@ -23,6 +23,7 @@ class UnitTracking:
     recovery_note: str | None = None
     recovery_update_error: str | None = None
     usable_streak: int = 0
+    manual_recovery_required: bool = False
 
 
 def nominal_pixel_areas(context):
@@ -72,6 +73,24 @@ def validate_disappearance_seconds(value):
     return float(value)
 
 
+def withhold_objects(prediction, inactive, unavailable):
+    """Keep published masks and per-object geometry aligned with availability."""
+    excluded = set(inactive) | set(unavailable)
+    masks = prediction["masks"]
+    withheld = [i for i, obj in enumerate(prediction["object_ids"]) if obj in excluded and masks[i].any()]
+    if withheld:
+        masks = masks.copy()
+        masks[withheld] = False
+    published = {**prediction, "masks": masks, "inactive_ids": list(inactive), "unavailable_ids": list(unavailable)}
+    if excluded:
+        for key in ("trays", "facing_results", "tray_errors", "tray_attempts", "static_reuse_trays"):
+            if key in published:
+                published[key] = {obj: row for obj, row in published[key].items() if obj not in excluded}
+        if "reused_object_ids" in published:
+            published["reused_object_ids"] = [obj for obj in published["reused_object_ids"] if obj not in excluded]
+    return published
+
+
 def update_tracking(records, roster, prediction, metadata, disappearance_seconds, *, resume_visible_masks=False,
                     dormant_ids=()):
     """Annotate raw results, with same-ID mask return enabled for live propagation."""
@@ -92,6 +111,7 @@ def update_tracking(records, roster, prediction, metadata, disappearance_seconds
         if not active:
             record.usable_streak = 0
             record.active = False
+            record.visibility = False
             inactive.append(object_id)
             continue
         if not record.active and record.status != "failed":
@@ -103,7 +123,7 @@ def update_tracking(records, roster, prediction, metadata, disappearance_seconds
         if replacement:
             record.usable_streak = 0
         if new_frame or (frame_index == record.frame_index and replacement):
-            usable = object_id in visible
+            usable = object_id in visible and not record.manual_recovery_required
             record.frame_index = frame_index
             record.timestamp_seconds = max(float(stamp), record.timestamp_seconds or 0.0)
             record.calibration_version = version
@@ -130,11 +150,8 @@ def update_tracking(records, roster, prediction, metadata, disappearance_seconds
                     "center_source": deepcopy(tray.get("center_source")),
                     "timestamp_seconds": float(stamp), "calibration_version": version,
                 }
+        if record.manual_recovery_required:
+            record.status, record.visibility, record.usable_streak = "failed", False, 0
         if record.status != "tracking" or object_id not in visible:
             unavailable.append(object_id)
-    masks = prediction["masks"]
-    withheld = [i for i, obj in enumerate(prediction["object_ids"]) if obj in unavailable and obj in visible]
-    if withheld:
-        masks = masks.copy()
-        masks[withheld] = False
-    return {**prediction, "masks": masks, "unavailable_ids": unavailable, "inactive_ids": inactive}
+    return withhold_objects(prediction, inactive, unavailable)

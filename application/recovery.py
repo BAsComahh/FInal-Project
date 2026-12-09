@@ -16,6 +16,7 @@ class Recovery:
         self.preview_revision = 0
         self.active = self.committing = False
         self._candidate = self._preview = self.pending_prompt = self.pending_binding = None
+        self._candidate_target_revisions = self._binding_target_revision = None
         self.manual_target = None
         self.review_unit_id = None
         self.note = "Use Points, Rectangle, or Four corners to mark the unit, then click or drag its ID to confirm."
@@ -32,6 +33,7 @@ class Recovery:
 
     def _discard_candidate(self):
         candidate, self._candidate = self._candidate, None
+        self._candidate_target_revisions = self._binding_target_revision = None
         if candidate is not None:
             if getattr(candidate, "owner_releases", False):
                 self._session.automatic_recovery.release_unowned(candidate)
@@ -187,6 +189,7 @@ class Recovery:
                 self.note = "Start a candidate with a positive point."
                 return CommandReceipt("rejected", self.note)
             self._candidate = RecoveryCandidate()
+            self._candidate_target_revisions = dict(self._session.worker.target_revisions)
             kind = "recovery_seed"
         else:
             if self._preview is None:
@@ -219,6 +222,7 @@ class Recovery:
         self.review_unit_id = None
         self._set_preview(None)
         self._candidate = RecoveryCandidate()
+        self._candidate_target_revisions = dict(self._session.worker.target_revisions)
         self.pending_prompt = {"kind": "recovery_seed_mask", "snapshot": snapshot, "mask": mask}
         self.note = "Building candidate from manual shape; playback continues."
         self._session.mark_changed()
@@ -230,10 +234,16 @@ class Recovery:
             raise ValueError("Recovery candidate changed; review the current candidate before confirming.")
         if self.busy or unit_id not in self.labels() or self._preview is None:
             raise ValueError("Wait for a current candidate and choose an available existing ID.")
+        revision = self._session.worker.target_revisions.get(unit_id, 0)
+        revisions = self._candidate_target_revisions
+        if (self._session.data.tracking[unit_id].manual_recovery_required
+                and (revisions is None or revisions.get(unit_id) != revision)):
+            raise ValueError("Mark the restored unit with a fresh manual candidate before confirming.")
         if not self._preview["prediction"]["masks"][0].any():
             raise ValueError("Candidate is missing. Redraw, add points, or Clear / Retry.")
         object_id = next(obj for obj, unit in self._session.data.units.bindings.items() if unit == unit_id)
         self.pending_binding = object_id
+        self._binding_target_revision = revision
         self.committing = True
         self.note = f"Applying recovery for {unit_id}; playback continues."
         self._session.mark_changed()
@@ -255,6 +265,11 @@ class Recovery:
         if self.pending_binding is not None:
             session = self._session
             data = session.data
+            unit_id = data.units.bindings[self.pending_binding]
+            target_revision = self._binding_target_revision
+            if not session.worker.target_current(unit_id, target_revision):
+                self._reject_pending_binding("the target changed before confirmation")
+                return None
             observed = data.current.prediction_metadata
             tracked_frame = session.worker.tracker.source_frame
             candidate_frame = self._candidate.backend.source_frame
@@ -273,6 +288,7 @@ class Recovery:
             normal = sorted((session._visible_geometry_ids() & data.units.bindings.keys()) - {object_id})
             normal_labels = {obj: self._session.data.units.bindings[obj] for obj in normal}
             return "recovery_commit", {**snapshot, "recovery_candidate": self._candidate, "recovery_object_id": object_id,
+                                       "recovery_unit_id": unit_id, "target_revision": target_revision,
                                        "prediction": self._session.data.current.prediction,
                                        "prompt": {"method": "reviewed" if self.review_unit_id is not None else "manual",
                                                   "normal_ids": normal, "normal_labels": normal_labels}}
@@ -326,6 +342,11 @@ class Recovery:
         if request["metadata"].get("calibration_version") != session.data.board.calibration_version:
             self.accept(request, None, ValueError("Calibration changed. Start a new recovery."))
             return
+        if request["kind"] == "recovery_commit" and not session.worker.target_current(
+                request["recovery_unit_id"], request["target_revision"]):
+            if self.committing and self.owns_candidate(request["recovery_candidate"]):
+                self._reject_pending_binding("the target changed before confirmation")
+            return
         candidate = request["recovery_candidate"]
         cancelled = candidate is not self._candidate or candidate.cancelled.is_set()
         consumed = request.get("recovery_consumed")
@@ -342,14 +363,15 @@ class Recovery:
                     session.data.accept_recovery(prediction, request["frame"], request["metadata"], object_id,
                                               source=session.source.metadata(), disappearance_seconds=session.disappearance_seconds, method=method)
                     session.worker.commit_facing(request, (object_id,))
-                    session.trays.attempts.update(request.get("tray_attempts") or {})
+                    session.merge_tray_attempts(request)
                     session.prediction_raw_frame = request.get("raw_frame")
                     session._geometry_visible.update(session._visible_geometry_ids() & {object_id})
                 except Exception as failure:
                     error = failure
             if error is not None:
                 session.data.fail_recovery(object_id, session.source.metadata(), method=method, error=error)
-                if session.experimental_recovery:
+                if (session.experimental_recovery and
+                        not session.data.tracking[session.data.units.bindings[object_id]].manual_recovery_required):
                     session.automatic_recovery.consumed_error(session.data.units.bindings[object_id])
             elif session.experimental_recovery:
                 session.automatic_recovery.observe(f"{method}_commit")

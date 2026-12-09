@@ -110,6 +110,7 @@ class Calibration:
 
     @command
     def confirm_table(self, corners, boundary, *, board_size_in=None):
+        self._session.require_registration_idle()
         if self._session.closed or self._session.registration_locked:
             raise ValueError("Use B08 to recalibrate after registration.")
         size_mm = np.asarray(self._data.board.board_size_mm, dtype=float)
@@ -119,6 +120,7 @@ class Calibration:
             raise ValueError("Board length and width must be positive inch dimensions.")
         result = warp_table(self._session.initial_frame, corners, board_size=size_mm)
         boundary_record = _confirmed_boundary(boundary, result, size_mm)
+        self._session.cancel_terrain_registration()
         if self._data.board.source_to_plane is not None:
             scale = np.diag([*(size_mm / self._data.board.board_size_mm), 1.0])
             self._data.board.source_to_plane = scale @ self._data.board.source_to_plane
@@ -196,8 +198,8 @@ class Calibration:
         corners, boundary, size = context["pending"]
         try:
             worker = self._session.worker
-            dormant = worker.dormant_snapshot() if worker.dormant_stop_propagation else ()
-            draft = prepare_recalibration(self._data, raw, corners, boundary, size, dormant_ids=dormant)
+            draft = prepare_recalibration(self._data, raw, corners, boundary, size,
+                                          dormant_ids=worker.excluded_snapshot())
             board = draft["board"]
             board.table_boundary = _confirmed_boundary(boundary, board.homography, board.board_size_mm)
         except (ValueError, cv2.error) as error:
@@ -264,6 +266,7 @@ class Calibration:
 
     @command
     def load_calibration(self, path):
+        self._session.require_registration_idle()
         if self._session.closed or self._session.registration_locked:
             raise ValueError("Calibration import is locked after registration; use B08.")
         self._data.board.source_to_plane, self._data.board.board_size_mm = _read_tray_calibration(path)
